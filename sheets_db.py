@@ -10,7 +10,13 @@ SCOPES = [
 ]
 
 def get_client(service_account_info: dict[str, Any]) -> gspread.Client:
-    creds = Credentials.from_service_account_info(service_account_info, scopes=SCOPES)
+    creds_info = dict(service_account_info)
+    private_key = creds_info.get("private_key")
+    if isinstance(private_key, str):
+        # Convert literal escaped sequences like \\n or \n into real newlines
+        normalised_key = private_key.replace("\\\\n", "\n").replace("\\n", "\n").strip()
+        creds_info["private_key"] = normalised_key
+    creds = Credentials.from_service_account_info(creds_info, scopes=SCOPES)
     return gspread.authorize(creds)
 
 def load_worksheet_df(sheet_id: str, tab_name: str, service_account_info: dict[str, Any]) -> pd.DataFrame:
