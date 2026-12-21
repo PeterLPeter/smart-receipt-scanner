@@ -1,3 +1,4 @@
+from datetime import date
 import uuid
 from typing import Any
 import gspread
@@ -7,56 +8,6 @@ from google.oauth2.service_account import Credentials
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive",
-]
-
-RECEIPTS_COLS = [
-    "receipt_id",
-    "date",
-    "time",
-    "store",
-    "branch_address",
-    "city_town",
-    "country",
-    "phone",
-    "vat_number",
-    "invoice_number",
-    "cashier",
-    "payment_method",
-    "receipt_category",
-    "purpose",
-    "subtotal",
-    "discount_total",
-    "vat_amount",
-    "grand_total",
-    "currency",
-    "image_ref",
-    "sync_to_budget",
-]
-
-LINE_ITEMS_COLS = [
-    "receipt_id",
-    "date",
-    "store",
-    "raw_item_name",
-    "standard_name",
-    "brand",
-    "item_category",
-    "pack_size",
-    "quantity",
-    "unit_price",
-    "discount",
-    "total_price",
-    "purpose",
-    "notes",
-]
-
-BUDGET_FEED_COLS = [
-    "date",
-    "description",
-    "category",
-    "amount",
-    "source",
-    "purpose",
 ]
 
 def get_client(service_account_info: dict[str, Any]) -> gspread.Client:
@@ -77,8 +28,45 @@ def load_worksheet_df(
     records = ws.get_all_records()
     return pd.DataFrame(records)
 
+def create_custom_list(
+    sheet_id: str,
+    service_account_info: dict[str, Any],
+    list_name: str,
+    description: str = "",
+    target_budget: float = 0.0,
+    currency: str = "NAD",
+) -> None:
+    client = get_client(service_account_info)
+    ws = client.open_by_key(sheet_id).worksheet("Lists")
+    ws.append_row(
+        [
+            list_name.strip(),
+            description.strip(),
+            round(float(target_budget), 2),
+            currency.strip() or "NAD",
+            date.today().isoformat(),
+        ],
+        value_input_option="USER_ENTERED",
+    )
+
+def update_line_item_list(
+    sheet_id: str,
+    service_account_info: dict[str, Any],
+    row_index_1_based: int,
+    list_name: str,
+) -> None:
+    client = get_client(service_account_info)
+    ws = client.open_by_key(sheet_id).worksheet("Line_Items")
+    headers = ws.row_values(1)
+    if "list_name" not in headers:
+        col_idx = len(headers) + 1
+        ws.update_cell(1, col_idx, "list_name")
+    else:
+        col_idx = headers.index("list_name") + 1
+    ws.update_cell(row_index_1_based, col_idx, list_name.strip())
+
 def is_duplicate_receipt(
-    df_receipts: pd.DataFrame, date: str, time: str, store: str, grand_total: float
+    df_receipts: pd.DataFrame, date_str: str, time_str: str, store: str, grand_total: float
 ) -> bool:
     if df_receipts.empty:
         return False
@@ -87,12 +75,12 @@ def is_duplicate_receipt(
         return False
 
     matches = df_receipts[
-        (df_receipts["date"].astype(str).str.strip() == str(date).strip())
+        (df_receipts["date"].astype(str).str.strip() == str(date_str).strip())
         & (df_receipts["store"].astype(str).str.lower().str.strip() == str(store).lower().strip())
         & (pd.to_numeric(df_receipts["grand_total"], errors="coerce").round(2) == round(float(grand_total), 2))
     ]
-    if time and "time" in df_receipts.columns:
-        time_matches = matches[matches["time"].astype(str).str.strip() == str(time).strip()]
+    if time_str and "time" in df_receipts.columns:
+        time_matches = matches[matches["time"].astype(str).str.strip() == str(time_str).strip()]
         if not time_matches.empty:
             return True
     return not matches.empty
@@ -107,9 +95,9 @@ def save_receipt_bundle(
     sh = client.open_by_key(sheet_id)
     receipt_id = header.get("receipt_id") or f"RCP-{uuid.uuid4().hex[:8].upper()}"
     purpose = str(header.get("purpose", "Personal"))
+    default_list = str(header.get("default_list_name", "Unassigned"))
     sync_to_budget = bool(header.get("sync_to_budget", True))
 
-    # Recalculate totals from line items if present
     computed_total = 0.0
     computed_discount = 0.0
     if not items_df.empty:
@@ -176,6 +164,7 @@ def save_receipt_bundle(
                 t,
                 str(row.get("purpose", purpose) or purpose),
                 str(row.get("notes", "")),
+                str(row.get("list_name", default_list) or default_list),
             ]
         )
     if item_rows:
@@ -228,6 +217,7 @@ def save_single_item(
             total_price,
             str(item_data.get("purpose", "Personal")),
             str(item_data.get("notes", "")),
+            str(item_data.get("list_name", "Unassigned")),
         ],
         value_input_option="USER_ENTERED",
     )
