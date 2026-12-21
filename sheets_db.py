@@ -10,6 +10,7 @@ SCOPES = [
     "https://www.googleapis.com/auth/drive",
 ]
 
+
 def get_client(service_account_info: dict[str, Any]) -> gspread.Client:
     creds_info = dict(service_account_info)
     private_key = creds_info.get("private_key")
@@ -20,6 +21,7 @@ def get_client(service_account_info: dict[str, Any]) -> gspread.Client:
     creds = Credentials.from_service_account_info(creds_info, scopes=SCOPES)
     return gspread.authorize(creds)
 
+
 def load_worksheet_df(
     sheet_id: str, tab_name: str, service_account_info: dict[str, Any]
 ) -> pd.DataFrame:
@@ -29,14 +31,13 @@ def load_worksheet_df(
     df = pd.DataFrame(records)
     if df.empty:
         return df
-    # Filter out any sheet TOTAL summary rows so app calculations never double-count
     first_col = df.columns[0]
     df = df[df[first_col].astype(str).str.strip().str.upper() != "TOTAL"].reset_index(drop=True)
     return df
 
+
 def _update_receipts_total_row(ws_receipts: gspread.Worksheet) -> None:
     col_a = ws_receipts.col_values(1)
-    # Remove existing TOTAL row if present
     for idx in range(len(col_a), 1, -1):
         if str(col_a[idx - 1]).strip().upper() == "TOTAL":
             ws_receipts.delete_rows(idx)
@@ -64,6 +65,7 @@ def _update_receipts_total_row(ws_receipts: gspread.Worksheet) -> None:
         value_input_option="USER_ENTERED",
     )
 
+
 def ensure_budget_category(
     sh: gspread.Spreadsheet, category: str, default_limit: float = 0.0, currency: str = "NAD"
 ) -> None:
@@ -77,6 +79,7 @@ def ensure_budget_category(
             [cat, round(float(default_limit), 2), currency, "Auto-created from transaction"],
             value_input_option="USER_ENTERED",
         )
+
 
 def upsert_budget_limit(
     sheet_id: str,
@@ -103,6 +106,7 @@ def upsert_budget_limit(
         value_input_option="USER_ENTERED",
     )
 
+
 def create_custom_list(
     sheet_id: str,
     service_account_info: dict[str, Any],
@@ -124,6 +128,7 @@ def create_custom_list(
         value_input_option="USER_ENTERED",
     )
 
+
 def update_line_item_list(
     sheet_id: str,
     service_account_info: dict[str, Any],
@@ -140,6 +145,7 @@ def update_line_item_list(
         col_idx = headers.index("list_name") + 1
     ws.update_cell(row_index_1_based, col_idx, list_name.strip())
 
+
 def reassign_budget_feed_category(
     sheet_id: str,
     service_account_info: dict[str, Any],
@@ -153,6 +159,7 @@ def reassign_budget_feed_category(
     col_idx = headers.index("category") + 1 if "category" in headers else 3
     ws.update_cell(row_index_1_based, col_idx, new_category.strip())
     ensure_budget_category(sh, new_category)
+
 
 def is_duplicate_receipt(
     df_receipts: pd.DataFrame, date_str: str, time_str: str, store: str, grand_total: float
@@ -173,6 +180,7 @@ def is_duplicate_receipt(
             return True
     return not matches.empty
 
+
 def find_duplicate_receipts(df_receipts: pd.DataFrame) -> pd.DataFrame:
     if df_receipts.empty or not {"date", "store", "grand_total"}.issubset(df_receipts.columns):
         return pd.DataFrame()
@@ -182,6 +190,7 @@ def find_duplicate_receipts(df_receipts: pd.DataFrame) -> pd.DataFrame:
     tmp["_g"] = pd.to_numeric(tmp["grand_total"], errors="coerce").round(2)
     dups = tmp[tmp.duplicated(subset=["_d", "_s", "_g"], keep=False)]
     return dups.drop(columns=["_d", "_s", "_g"]).sort_values(["date", "store"])
+
 
 def delete_receipt_everywhere(
     sheet_id: str,
@@ -195,7 +204,6 @@ def delete_receipt_everywhere(
     sh = client.open_by_key(sheet_id)
     counts = {"Receipts": 0, "Line_Items": 0, "Budget_Feed": 0}
 
-    # 1. Delete from Receipts by receipt_id
     ws_r = sh.worksheet("Receipts")
     r_vals = ws_r.get_all_values()
     for idx in range(len(r_vals), 1, -1):
@@ -204,7 +212,6 @@ def delete_receipt_everywhere(
             counts["Receipts"] += 1
     _update_receipts_total_row(ws_r)
 
-    # 2. Delete matching rows from Line_Items
     ws_i = sh.worksheet("Line_Items")
     i_vals = ws_i.get_all_values()
     for idx in range(len(i_vals), 1, -1):
@@ -212,7 +219,6 @@ def delete_receipt_everywhere(
             ws_i.delete_rows(idx)
             counts["Line_Items"] += 1
 
-    # 3. Delete one matching row from Budget_Feed (by date + store + amount)
     if date_str and store and grand_total is not None:
         ws_b = sh.worksheet("Budget_Feed")
         b_vals = ws_b.get_all_values()
@@ -225,11 +231,16 @@ def delete_receipt_everywhere(
                     r_amt = round(float(str(row[3]).replace("N$", "").replace(",", "").strip()), 2)
                 except ValueError:
                     r_amt = None
-                if r_date == date_str.strip() and store.lower().strip() in r_desc and r_amt == round(float(grand_total), 2):
+                if (
+                    r_date == date_str.strip()
+                    and store.lower().strip() in r_desc
+                    and r_amt == round(float(grand_total), 2)
+                ):
                     ws_b.delete_rows(idx)
                     counts["Budget_Feed"] += 1
                     break
     return counts
+
 
 def save_receipt_bundle(
     sheet_id: str,
@@ -262,7 +273,6 @@ def save_receipt_bundle(
     subtotal = float(header.get("subtotal") or (grand_total + discount_total))
 
     ws_receipts = sh.worksheet("Receipts")
-    # Remove TOTAL row before appending, then re-add it below
     col_a = ws_receipts.col_values(1)
     for idx in range(len(col_a), 1, -1):
         if str(col_a[idx - 1]).strip().upper() == "TOTAL":
@@ -343,6 +353,7 @@ def save_receipt_bundle(
         )
 
     return receipt_id
+
 
 def save_single_item(
     sheet_id: str,
