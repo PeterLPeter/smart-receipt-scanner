@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 import uuid
 from typing import Any
 import gspread
@@ -32,38 +32,127 @@ def load_worksheet_df(
     if df.empty:
         return df
     first_col = df.columns[0]
-    df = df[df[first_col].astype(str).str.strip().str.upper() != "TOTAL"].reset_index(drop=True)
+    df = df[
+        df[first_col].astype(str).str.strip().str.upper() != "TOTAL"
+    ].reset_index(drop=True)
     return df
 
 
-def _update_receipts_total_row(ws_receipts: gspread.Worksheet) -> None:
-    col_a = ws_receipts.col_values(1)
+def _remove_total_row(ws: gspread.Worksheet) -> None:
+    col_a = ws.col_values(1)
     for idx in range(len(col_a), 1, -1):
         if str(col_a[idx - 1]).strip().upper() == "TOTAL":
-            ws_receipts.delete_rows(idx)
-            break
+            ws.delete_rows(idx)
+
+
+def _update_receipts_total_row(ws_receipts: gspread.Worksheet) -> None:
+    _remove_total_row(ws_receipts)
     last_data_row = len(ws_receipts.col_values(1))
     if last_data_row < 2:
         return
-    total_row_idx = last_data_row + 1
+    r = last_data_row + 1
+    ws_receipts.update(range_name=f"A{r}", values=[["TOTAL"]], value_input_option="USER_ENTERED")
     ws_receipts.update(
-        range_name=f"A{total_row_idx}",
-        values=[["TOTAL"]],
+        range_name=f"O{r}:R{r}",
+        values=[[f"=SUM(O2:O{last_data_row})", f"=SUM(P2:P{last_data_row})", f"=SUM(Q2:Q{last_data_row})", f"=SUM(R2:R{last_data_row})"]],
         value_input_option="USER_ENTERED",
     )
-    formulas = [
-        [
-            f"=SUM(O2:O{last_data_row})",
-            f"=SUM(P2:P{last_data_row})",
-            f"=SUM(Q2:Q{last_data_row})",
-            f"=SUM(R2:R{last_data_row})",
-        ]
-    ]
-    ws_receipts.update(
-        range_name=f"O{total_row_idx}:R{total_row_idx}",
-        values=formulas,
+
+
+def _update_line_items_total_row(ws_items: gspread.Worksheet) -> None:
+    _remove_total_row(ws_items)
+    last_data_row = len(ws_items.col_values(1))
+    if last_data_row < 2:
+        return
+    r = last_data_row + 1
+    ws_items.update(range_name=f"A{r}", values=[["TOTAL"]], value_input_option="USER_ENTERED")
+    ws_items.update(
+        range_name=f"I{r}:L{r}",
+        values=[[f"=SUM(I2:I{last_data_row})", f"=SUM(J2:J{last_data_row})", f"=SUM(K2:K{last_data_row})", f"=SUM(L2:L{last_data_row})"]],
         value_input_option="USER_ENTERED",
     )
+
+
+def _update_budget_feed_total_row(ws_bf: gspread.Worksheet) -> None:
+    _remove_total_row(ws_bf)
+    last_data_row = len(ws_bf.col_values(1))
+    if last_data_row < 2:
+        return
+    r = last_data_row + 1
+    ws_bf.update(range_name=f"A{r}", values=[["TOTAL"]], value_input_option="USER_ENTERED")
+    ws_bf.update(range_name=f"D{r}", values=[[f"=SUM(D2:D{last_data_row})"]], value_input_option="USER_ENTERED")
+
+
+def _update_budgets_total_row(ws_b: gspread.Worksheet) -> None:
+    _remove_total_row(ws_b)
+    last_data_row = len(ws_b.col_values(1))
+    if last_data_row < 2:
+        return
+    r = last_data_row + 1
+    ws_b.update(range_name=f"A{r}", values=[["TOTAL"]], value_input_option="USER_ENTERED")
+    ws_b.update(range_name=f"B{r}", values=[[f"=SUM(B2:B{last_data_row})"]], value_input_option="USER_ENTERED")
+
+
+def _update_lists_total_row(ws_l: gspread.Worksheet) -> None:
+    _remove_total_row(ws_l)
+    last_data_row = len(ws_l.col_values(1))
+    if last_data_row < 2:
+        return
+    r = last_data_row + 1
+    ws_l.update(range_name=f"A{r}", values=[["TOTAL"]], value_input_option="USER_ENTERED")
+    ws_l.update(range_name=f"C{r}", values=[[f"=SUM(C2:C{last_data_row})"]], value_input_option="USER_ENTERED")
+
+
+def _log_price_change_if_needed(
+    sh: gspread.Spreadsheet,
+    standard_name: str,
+    store: str,
+    pack_size: str,
+    new_price: float,
+    date_changed: str,
+    receipt_id: str,
+) -> None:
+    if not standard_name or not store or new_price <= 0:
+        return
+    try:
+        ws_items = sh.worksheet("Line_Items")
+        records = ws_items.get_all_records()
+        prev_price = None
+        for rec in reversed(records):
+            if str(rec.get("receipt_id", "")).strip().upper() == "TOTAL":
+                continue
+            if (
+                str(rec.get("standard_name", "")).strip().lower() == standard_name.strip().lower()
+                and str(rec.get("store", "")).strip().lower() == store.strip().lower()
+            ):
+                try:
+                    p = float(str(rec.get("unit_price", "")).replace("N$", "").replace(",", "").strip())
+                except ValueError:
+                    continue
+                if p > 0:
+                    prev_price = p
+                    break
+        if prev_price is not None and round(prev_price, 2) != round(new_price, 2):
+            ws_ph = sh.worksheet("Price_History")
+            diff = round(new_price - prev_price, 2)
+            pct = (diff / prev_price) if prev_price > 0 else 0.0
+            ws_ph.append_row(
+                [
+                    standard_name.strip(),
+                    store.strip(),
+                    pack_size.strip(),
+                    round(prev_price, 2),
+                    round(new_price, 2),
+                    diff,
+                    round(pct, 4),
+                    date_changed or date.today().isoformat(),
+                    datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    receipt_id,
+                ],
+                value_input_option="USER_ENTERED",
+            )
+    except Exception:
+        pass
 
 
 def ensure_budget_category(
@@ -73,12 +162,14 @@ def ensure_budget_category(
     if not cat:
         return
     ws = sh.worksheet("Budgets")
+    _remove_total_row(ws)
     existing = [str(x).strip().lower() for x in ws.col_values(1)[1:]]
     if cat.lower() not in existing:
         ws.append_row(
             [cat, round(float(default_limit), 2), currency, "Auto-created from transaction"],
             value_input_option="USER_ENTERED",
         )
+    _update_budgets_total_row(ws)
 
 
 def upsert_budget_limit(
@@ -91,8 +182,10 @@ def upsert_budget_limit(
 ) -> None:
     client = get_client(service_account_info)
     ws = client.open_by_key(sheet_id).worksheet("Budgets")
+    _remove_total_row(ws)
     rows = ws.col_values(1)
     target = category.strip().lower()
+    updated = False
     for idx in range(2, len(rows) + 1):
         if str(rows[idx - 1]).strip().lower() == target:
             ws.update(
@@ -100,11 +193,14 @@ def upsert_budget_limit(
                 values=[[round(float(monthly_limit), 2), currency, notes]],
                 value_input_option="USER_ENTERED",
             )
-            return
-    ws.append_row(
-        [category.strip(), round(float(monthly_limit), 2), currency, notes],
-        value_input_option="USER_ENTERED",
-    )
+            updated = True
+            break
+    if not updated:
+        ws.append_row(
+            [category.strip(), round(float(monthly_limit), 2), currency, notes],
+            value_input_option="USER_ENTERED",
+        )
+    _update_budgets_total_row(ws)
 
 
 def create_custom_list(
@@ -117,6 +213,7 @@ def create_custom_list(
 ) -> None:
     client = get_client(service_account_info)
     ws = client.open_by_key(sheet_id).worksheet("Lists")
+    _remove_total_row(ws)
     ws.append_row(
         [
             list_name.strip(),
@@ -127,6 +224,7 @@ def create_custom_list(
         ],
         value_input_option="USER_ENTERED",
     )
+    _update_lists_total_row(ws)
 
 
 def update_line_item_list(
@@ -172,7 +270,7 @@ def is_duplicate_receipt(
     matches = df_receipts[
         (df_receipts["date"].astype(str).str.strip() == str(date_str).strip())
         & (df_receipts["store"].astype(str).str.lower().str.strip() == str(store).lower().strip())
-        & (pd.to_numeric(df_receipts["grand_total"], errors="coerce").round(2) == round(float(grand_total), 2))
+        & (pd.to_numeric(df_receipts["grand_total"].astype(str).str.replace("N$", "", regex=False).str.replace(",", "", regex=False), errors="coerce").round(2) == round(float(grand_total), 2))
     ]
     if time_str and "time" in df_receipts.columns:
         time_matches = matches[matches["time"].astype(str).str.strip() == str(time_str).strip()]
@@ -187,7 +285,7 @@ def find_duplicate_receipts(df_receipts: pd.DataFrame) -> pd.DataFrame:
     tmp = df_receipts.copy()
     tmp["_d"] = tmp["date"].astype(str).str.strip()
     tmp["_s"] = tmp["store"].astype(str).str.lower().str.strip()
-    tmp["_g"] = pd.to_numeric(tmp["grand_total"], errors="coerce").round(2)
+    tmp["_g"] = pd.to_numeric(tmp["grand_total"].astype(str).str.replace("N$", "", regex=False).str.replace(",", "", regex=False), errors="coerce").round(2)
     dups = tmp[tmp.duplicated(subset=["_d", "_s", "_g"], keep=False)]
     return dups.drop(columns=["_d", "_s", "_g"]).sort_values(["date", "store"])
 
@@ -218,6 +316,7 @@ def delete_receipt_everywhere(
         if str(i_vals[idx - 1][0]).strip() == receipt_id.strip():
             ws_i.delete_rows(idx)
             counts["Line_Items"] += 1
+    _update_line_items_total_row(ws_i)
 
     if date_str and store and grand_total is not None:
         ws_b = sh.worksheet("Budget_Feed")
@@ -239,6 +338,7 @@ def delete_receipt_everywhere(
                     ws_b.delete_rows(idx)
                     counts["Budget_Feed"] += 1
                     break
+        _update_budget_feed_total_row(ws_b)
     return counts
 
 
@@ -255,6 +355,8 @@ def save_receipt_bundle(
     default_list = str(header.get("default_list_name", "Unassigned"))
     sync_to_budget = bool(header.get("sync_to_budget", True))
     cat = str(header.get("receipt_category", "Other"))
+    date_str = str(header.get("date", ""))
+    store_str = str(header.get("store", ""))
 
     ensure_budget_category(sh, cat, default_limit=0.0, currency=str(header.get("currency", "NAD")))
 
@@ -273,18 +375,13 @@ def save_receipt_bundle(
     subtotal = float(header.get("subtotal") or (grand_total + discount_total))
 
     ws_receipts = sh.worksheet("Receipts")
-    col_a = ws_receipts.col_values(1)
-    for idx in range(len(col_a), 1, -1):
-        if str(col_a[idx - 1]).strip().upper() == "TOTAL":
-            ws_receipts.delete_rows(idx)
-            break
-
+    _remove_total_row(ws_receipts)
     ws_receipts.append_row(
         [
             receipt_id,
-            str(header.get("date", "")),
+            date_str,
             str(header.get("time", "")),
-            str(header.get("store", "")),
+            store_str,
             str(header.get("branch_address", "")),
             str(header.get("city_town", "")),
             str(header.get("country", "")),
@@ -308,6 +405,7 @@ def save_receipt_bundle(
     _update_receipts_total_row(ws_receipts)
 
     ws_items = sh.worksheet("Line_Items")
+    _remove_total_row(ws_items)
     item_rows = []
     for _, row in items_df.iterrows():
         q = float(pd.to_numeric(row.get("quantity", 1.0), errors="coerce") or 1.0)
@@ -315,16 +413,19 @@ def save_receipt_bundle(
         d = float(pd.to_numeric(row.get("discount", 0.0), errors="coerce") or 0.0)
         t_raw = pd.to_numeric(row.get("total_price", None), errors="coerce")
         t = float(t_raw) if pd.notna(t_raw) and float(t_raw) != 0.0 else round(q * u - d, 2)
+        std_name = str(row.get("standard_name", "") or row.get("raw_item_name", ""))
+        pack = str(row.get("pack_size", ""))
+        _log_price_change_if_needed(sh, std_name, store_str, pack, u, date_str, receipt_id)
         item_rows.append(
             [
                 receipt_id,
-                str(header.get("date", "")),
-                str(header.get("store", "")),
+                date_str,
+                store_str,
                 str(row.get("raw_item_name", "")),
-                str(row.get("standard_name", "") or row.get("raw_item_name", "")),
+                std_name,
                 str(row.get("brand", "Unknown")),
                 str(row.get("item_category", "Other")),
-                str(row.get("pack_size", "")),
+                pack,
                 q,
                 u,
                 d,
@@ -336,21 +437,16 @@ def save_receipt_bundle(
         )
     if item_rows:
         ws_items.append_rows(item_rows, value_input_option="USER_ENTERED")
+    _update_line_items_total_row(ws_items)
 
     if sync_to_budget:
         ws_budget = sh.worksheet("Budget_Feed")
-        description = f"{header.get('store', '')} — {cat}"
+        _remove_total_row(ws_budget)
         ws_budget.append_row(
-            [
-                str(header.get("date", "")),
-                description,
-                cat,
-                round(grand_total, 2),
-                "Receipt Scanner",
-                purpose,
-            ],
+            [date_str, f"{store_str} — {cat}", cat, round(grand_total, 2), "Receipt Scanner", purpose],
             value_input_option="USER_ENTERED",
         )
+        _update_budget_feed_total_row(ws_budget)
 
     return receipt_id
 
@@ -368,20 +464,26 @@ def save_single_item(
     discount = float(item_data.get("discount", 0.0))
     total_price = round(float(item_data.get("total_price") or (qty * unit_price - discount)), 2)
     cat = str(item_data.get("item_category", "Other"))
+    std_name = str(item_data.get("standard_name", "") or item_data.get("raw_item_name", ""))
+    store_str = str(item_data.get("store", ""))
+    date_str = str(item_data.get("date", ""))
+    pack = str(item_data.get("pack_size", ""))
 
     ensure_budget_category(sh, cat, default_limit=0.0)
+    _log_price_change_if_needed(sh, std_name, store_str, pack, unit_price, date_str, receipt_id)
 
     ws_items = sh.worksheet("Line_Items")
+    _remove_total_row(ws_items)
     ws_items.append_row(
         [
             receipt_id,
-            str(item_data.get("date", "")),
-            str(item_data.get("store", "")),
+            date_str,
+            store_str,
             str(item_data.get("raw_item_name", "")),
-            str(item_data.get("standard_name", "") or item_data.get("raw_item_name", "")),
+            std_name,
             str(item_data.get("brand", "Unknown")),
             cat,
-            str(item_data.get("pack_size", "")),
+            pack,
             qty,
             unit_price,
             discount,
@@ -392,18 +494,14 @@ def save_single_item(
         ],
         value_input_option="USER_ENTERED",
     )
+    _update_line_items_total_row(ws_items)
 
     if item_data.get("sync_to_budget", False):
         ws_budget = sh.worksheet("Budget_Feed")
+        _remove_total_row(ws_budget)
         ws_budget.append_row(
-            [
-                str(item_data.get("date", "")),
-                f"{item_data.get('store', '')} — {item_data.get('standard_name', '')}",
-                cat,
-                total_price,
-                "Manual Item",
-                str(item_data.get("purpose", "Personal")),
-            ],
+            [date_str, f"{store_str} — {std_name}", cat, total_price, "Manual Item", str(item_data.get("purpose", "Personal"))],
             value_input_option="USER_ENTERED",
         )
+        _update_budget_feed_total_row(ws_budget)
     return receipt_id
