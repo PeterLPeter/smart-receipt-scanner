@@ -256,6 +256,15 @@ def update_line_item_field(
     ws.update_cell(row_index_1_based, col_idx, value.strip())
 
 
+def update_line_item_list(
+    sheet_id: str,
+    service_account_info: dict[str, Any],
+    row_index_1_based: int,
+    list_name: str,
+) -> None:
+    update_line_item_field(sheet_id, service_account_info, row_index_1_based, "list_name", list_name)
+
+
 def update_receipt_metadata(
     sheet_id: str,
     service_account_info: dict[str, Any],
