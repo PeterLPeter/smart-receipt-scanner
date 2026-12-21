@@ -9,17 +9,69 @@ SCOPES = [
     "https://www.googleapis.com/auth/drive",
 ]
 
+RECEIPTS_COLS = [
+    "receipt_id",
+    "date",
+    "time",
+    "store",
+    "branch_address",
+    "city_town",
+    "country",
+    "phone",
+    "vat_number",
+    "invoice_number",
+    "cashier",
+    "payment_method",
+    "receipt_category",
+    "purpose",
+    "subtotal",
+    "discount_total",
+    "vat_amount",
+    "grand_total",
+    "currency",
+    "image_ref",
+    "sync_to_budget",
+]
+
+LINE_ITEMS_COLS = [
+    "receipt_id",
+    "date",
+    "store",
+    "raw_item_name",
+    "standard_name",
+    "brand",
+    "item_category",
+    "pack_size",
+    "quantity",
+    "unit_price",
+    "discount",
+    "total_price",
+    "purpose",
+    "notes",
+]
+
+BUDGET_FEED_COLS = [
+    "date",
+    "description",
+    "category",
+    "amount",
+    "source",
+    "purpose",
+]
+
 def get_client(service_account_info: dict[str, Any]) -> gspread.Client:
     creds_info = dict(service_account_info)
     private_key = creds_info.get("private_key")
     if isinstance(private_key, str):
-        # Convert literal escaped sequences like \\n or \n into real newlines
-        normalised_key = private_key.replace("\\\\n", "\n").replace("\\n", "\n").strip()
-        creds_info["private_key"] = normalised_key
+        creds_info["private_key"] = (
+            private_key.replace("\\\\n", "\n").replace("\\n", "\n").strip()
+        )
     creds = Credentials.from_service_account_info(creds_info, scopes=SCOPES)
     return gspread.authorize(creds)
 
-def load_worksheet_df(sheet_id: str, tab_name: str, service_account_info: dict[str, Any]) -> pd.DataFrame:
+def load_worksheet_df(
+    sheet_id: str, tab_name: str, service_account_info: dict[str, Any]
+) -> pd.DataFrame:
     client = get_client(service_account_info)
     ws = client.open_by_key(sheet_id).worksheet(tab_name)
     records = ws.get_all_records()
@@ -53,23 +105,49 @@ def save_receipt_bundle(
 ) -> str:
     client = get_client(service_account_info)
     sh = client.open_by_key(sheet_id)
+    receipt_id = header.get("receipt_id") or f"RCP-{uuid.uuid4().hex[:8].upper()}"
+    purpose = str(header.get("purpose", "Personal"))
+    sync_to_budget = bool(header.get("sync_to_budget", True))
 
-    receipt_id = f"RCP-{uuid.uuid4().hex[:8].upper()}"
+    # Recalculate totals from line items if present
+    computed_total = 0.0
+    computed_discount = 0.0
+    if not items_df.empty:
+        qty = pd.to_numeric(items_df.get("quantity", 1.0), errors="coerce").fillna(1.0)
+        up = pd.to_numeric(items_df.get("unit_price", 0.0), errors="coerce").fillna(0.0)
+        disc = pd.to_numeric(items_df.get("discount", 0.0), errors="coerce").fillna(0.0)
+        tot = pd.to_numeric(items_df.get("total_price", qty * up - disc), errors="coerce").fillna(qty * up - disc)
+        computed_discount = float(disc.sum())
+        computed_total = float(tot.sum())
+
+    grand_total = float(header.get("grand_total") or computed_total)
+    discount_total = float(header.get("discount_total") or computed_discount)
+    subtotal = float(header.get("subtotal") or (grand_total + discount_total))
 
     ws_receipts = sh.worksheet("Receipts")
     ws_receipts.append_row(
         [
             receipt_id,
-            header.get("date", ""),
-            header.get("time", ""),
-            header.get("store", ""),
-            header.get("payment_method", "Unknown"),
-            header.get("receipt_category", "Other"),
-            float(header.get("subtotal", 0.0)),
-            float(header.get("discount_total", 0.0)),
-            float(header.get("vat_amount", 0.0)),
-            float(header.get("grand_total", 0.0)),
-            header.get("currency", "NAD"),
+            str(header.get("date", "")),
+            str(header.get("time", "")),
+            str(header.get("store", "")),
+            str(header.get("branch_address", "")),
+            str(header.get("city_town", "")),
+            str(header.get("country", "")),
+            str(header.get("phone", "")),
+            str(header.get("vat_number", "")),
+            str(header.get("invoice_number", "")),
+            str(header.get("cashier", "")),
+            str(header.get("payment_method", "Unknown")),
+            str(header.get("receipt_category", "Other")),
+            purpose,
+            round(subtotal, 2),
+            round(discount_total, 2),
+            round(float(header.get("vat_amount", 0.0)), 2),
+            round(grand_total, 2),
+            str(header.get("currency", "NAD")),
+            str(header.get("image_ref", "")),
+            "Yes" if sync_to_budget else "No",
         ],
         value_input_option="USER_ENTERED",
     )
@@ -77,35 +155,94 @@ def save_receipt_bundle(
     ws_items = sh.worksheet("Line_Items")
     item_rows = []
     for _, row in items_df.iterrows():
+        q = float(pd.to_numeric(row.get("quantity", 1.0), errors="coerce") or 1.0)
+        u = float(pd.to_numeric(row.get("unit_price", 0.0), errors="coerce") or 0.0)
+        d = float(pd.to_numeric(row.get("discount", 0.0), errors="coerce") or 0.0)
+        t_raw = pd.to_numeric(row.get("total_price", None), errors="coerce")
+        t = float(t_raw) if pd.notna(t_raw) and float(t_raw) != 0.0 else round(q * u - d, 2)
         item_rows.append(
             [
                 receipt_id,
-                header.get("date", ""),
-                header.get("store", ""),
+                str(header.get("date", "")),
+                str(header.get("store", "")),
                 str(row.get("raw_item_name", "")),
-                str(row.get("standard_name", "")),
+                str(row.get("standard_name", "") or row.get("raw_item_name", "")),
                 str(row.get("brand", "Unknown")),
                 str(row.get("item_category", "Other")),
-                float(row.get("quantity", 1.0)),
-                float(row.get("unit_price", 0.0)),
-                float(row.get("discount", 0.0)),
-                float(row.get("total_price", 0.0)),
+                str(row.get("pack_size", "")),
+                q,
+                u,
+                d,
+                t,
+                str(row.get("purpose", purpose) or purpose),
+                str(row.get("notes", "")),
             ]
         )
     if item_rows:
         ws_items.append_rows(item_rows, value_input_option="USER_ENTERED")
 
-    ws_budget = sh.worksheet("Budget_Feed")
-    description = f"{header.get('store', '')} — {header.get('receipt_category', 'Other')}"
-    ws_budget.append_row(
+    if sync_to_budget:
+        ws_budget = sh.worksheet("Budget_Feed")
+        description = f"{header.get('store', '')} — {header.get('receipt_category', 'Other')}"
+        ws_budget.append_row(
+            [
+                str(header.get("date", "")),
+                description,
+                str(header.get("receipt_category", "Other")),
+                round(grand_total, 2),
+                "Receipt Scanner",
+                purpose,
+            ],
+            value_input_option="USER_ENTERED",
+        )
+
+    return receipt_id
+
+def save_single_item(
+    sheet_id: str,
+    service_account_info: dict[str, Any],
+    item_data: dict[str, Any],
+) -> str:
+    client = get_client(service_account_info)
+    sh = client.open_by_key(sheet_id)
+    receipt_id = item_data.get("receipt_id") or f"MAN-{uuid.uuid4().hex[:8].upper()}"
+    qty = float(item_data.get("quantity", 1.0))
+    unit_price = float(item_data.get("unit_price", 0.0))
+    discount = float(item_data.get("discount", 0.0))
+    total_price = round(float(item_data.get("total_price") or (qty * unit_price - discount)), 2)
+
+    ws_items = sh.worksheet("Line_Items")
+    ws_items.append_row(
         [
-            header.get("date", ""),
-            description,
-            header.get("receipt_category", "Other"),
-            float(header.get("grand_total", 0.0)),
-            "Receipt Scanner",
+            receipt_id,
+            str(item_data.get("date", "")),
+            str(item_data.get("store", "")),
+            str(item_data.get("raw_item_name", "")),
+            str(item_data.get("standard_name", "") or item_data.get("raw_item_name", "")),
+            str(item_data.get("brand", "Unknown")),
+            str(item_data.get("item_category", "Other")),
+            str(item_data.get("pack_size", "")),
+            qty,
+            unit_price,
+            discount,
+            total_price,
+            str(item_data.get("purpose", "Personal")),
+            str(item_data.get("notes", "")),
         ],
         value_input_option="USER_ENTERED",
     )
 
+    if item_data.get("sync_to_budget", False):
+        ws_budget = sh.worksheet("Budget_Feed")
+        ws_budget.append_row(
+            [
+                str(item_data.get("date", "")),
+                f"{item_data.get('store', '')} — {item_data.get('standard_name', '')}",
+                str(item_data.get("item_category", "Other")),
+                total_price,
+                "Manual Item",
+                str(item_data.get("purpose", "Personal")),
+            ],
+            value_input_option="USER_ENTERED",
+        )
     return receipt_id
