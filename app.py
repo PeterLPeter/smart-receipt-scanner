@@ -324,7 +324,7 @@ def sort_and_filter_table(
 
 
 st.title("🧾 Smart Receipt Scanner")
-st.caption("Namibian Dollar (N$) tracker — fly-in navigation, notes on every record, yearly budgets and anchored totals.")
+st.caption("Namibian Dollar (N$) tracker — open the sidebar menu on the left to switch views.")
 
 if not GEMINI_API_KEY or not SHEET_ID or not GCP_SERVICE_ACCOUNT:
     st.error("Missing Streamlit Secrets. Configure GEMINI_API_KEY, SHEET_ID and gcp_service_account.")
@@ -343,19 +343,6 @@ with st.sidebar:
     if st.button("🔄 Refresh Sheets"):
         clear_all_caches()
         st.rerun()
-
-chip_cols = st.columns(6)
-for i, (key, label) in enumerate(NAV_ITEMS[:6]):
-    with chip_cols[i]:
-        if st.button(label, key=f"top1_{key}", type="primary" if st.session_state["active_tab"] == key else "secondary"):
-            st.session_state["active_tab"] = key
-            st.rerun()
-chip_cols2 = st.columns(5)
-for i, (key, label) in enumerate(NAV_ITEMS[6:]):
-    with chip_cols2[i]:
-        if st.button(label, key=f"top2_{key}", type="primary" if st.session_state["active_tab"] == key else "secondary"):
-            st.session_state["active_tab"] = key
-            st.rerun()
 
 active_tab = st.session_state["active_tab"]
 list_options = get_list_options()
