@@ -6,6 +6,7 @@ from sheets_db import (
     create_custom_list,
     delete_receipt_everywhere,
     find_duplicate_receipts,
+    get_client,
     is_duplicate_receipt,
     load_worksheet_df,
     reassign_budget_feed_category,
@@ -20,19 +21,23 @@ st.set_page_config(page_title="Smart Receipt Scanner", page_icon="🧾", layout=
 st.markdown(
     """
     <style>
+    html, body, [data-testid="stAppViewContainer"], .main {
+        overflow-x: hidden;
+        max-width: 100vw;
+    }
     .stButton > button {
         width: 100%;
         border-radius: 12px;
-        padding: 0.65rem 1rem;
+        padding: 0.6rem 0.9rem;
         font-weight: 600;
     }
     [data-testid="stMetric"] {
-        background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(59, 130, 246, 0.06));
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.09), rgba(59, 130, 246, 0.06));
         border: 1px solid rgba(148, 163, 184, 0.25);
         border-radius: 14px;
-        padding: 14px 16px;
+        padding: 12px 14px;
     }
-    [data-testid="stMetricValue"] { font-size: 1.25rem; font-weight: 700; }
+    [data-testid="stMetricValue"] { font-size: 1.2rem; font-weight: 700; }
     .pinned-total-bar {
         position: sticky;
         top: 0;
@@ -42,12 +47,12 @@ st.markdown(
         border: 1px solid #86efac;
         border-left: 5px solid #16a34a;
         border-radius: 10px;
-        padding: 10px 16px;
+        padding: 10px 14px;
         margin: 8px 0 12px 0;
         font-weight: 700;
         display: flex;
         flex-wrap: wrap;
-        gap: 18px;
+        gap: 10px 18px;
     }
     .budget-track {
         width: 100%;
@@ -57,20 +62,42 @@ st.markdown(
         overflow: hidden;
         margin: 6px 0 14px 0;
     }
-    .budget-fill-ok {
-        height: 100%;
-        background: #16a34a;
-        border-radius: 999px;
+    .budget-fill-ok { height: 100%; background: #16a34a; border-radius: 999px; }
+    .budget-fill-over { height: 100%; background: #dc2626; border-radius: 999px; }
+    /* Multi-row wrapping navigation for mobile & desktop */
+    div[data-testid="stRadio"] > div[role="radiogroup"].nav-wrap {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
     }
-    .budget-fill-over {
-        height: 100%;
-        background: #dc2626;
-        border-radius: 999px;
+    .nav-grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 6px 0 14px 0;
     }
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+COUNTRY_OPTIONS = ["Namibia", "South Africa", "Botswana", "Zimbabwe", "Zambia", "Angola", "Other..."]
+CITY_OPTIONS = ["Swakopmund", "Walvis Bay", "Windhoek", "Arandis", "Henties Bay", "Okahandja", "Oshakati", "Other..."]
+PAYMENT_OPTIONS = ["Card", "Visa Card", "Credit Card", "Cash", "EFT", "Electronic Payment", "TransactionJunction", "Other..."]
+CURRENCY_OPTIONS = ["NAD", "ZAR", "USD", "Other..."]
+
+NAV_TABS = [
+    ("scan", "📷 Scan"),
+    ("add", "➕ Add Manually"),
+    ("drill", "📅 Calendar"),
+    ("stores", "🏪 Stores & Spend"),
+    ("items", "📦 Items DB"),
+    ("price", "📈 Price History"),
+    ("lists", "🗂️ Custom Lists"),
+    ("db", "🗄️ Database"),
+    ("shopping", "🛒 Shopping List"),
+    ("budget", "🎯 Budgets"),
+]
 
 
 def fmt_n(val: float) -> str:
@@ -89,6 +116,32 @@ def clean_num(series: pd.Series) -> pd.Series:
         .str.strip(),
         errors="coerce",
     ).fillna(0.0)
+
+
+def clean_phone_display(val: object) -> str:
+    s = str(val or "").strip()
+    if not s or s.lower() in {"error", "err", "n/a", "na", "none", "null", "unknown"}:
+        return "Not available"
+    return s
+
+
+def dropdown_with_other(label: str, current_val: str, options: list[str], key_prefix: str) -> str:
+    val = (current_val or "").strip()
+    known = [o for o in options if o != "Other..."]
+    if val in known:
+        default_opt = val
+    elif not val and "Namibia" in known and "Country" in label:
+        default_opt = "Namibia"
+    elif not val and "NAD" in known and "Currency" in label:
+        default_opt = "NAD"
+    else:
+        default_opt = "Other..." if val else known[0]
+
+    choice = st.selectbox(label, options, index=options.index(default_opt), key=f"{key_prefix}_sel")
+    if choice == "Other...":
+        custom = st.text_input(f"Enter {label}", value="" if val.lower() == "error" else val, key=f"{key_prefix}_other")
+        return custom.strip()
+    return choice
 
 
 def render_pinned_totals(items: list[tuple[str, str]]) -> None:
@@ -152,6 +205,20 @@ def clear_all_caches() -> None:
     st.cache_data.clear()
 
 
+def update_receipt_metadata(receipt_id: str, updates: dict[str, str]) -> None:
+    client = get_client(GCP_SERVICE_ACCOUNT)
+    ws = client.open_by_key(SHEET_ID).worksheet("Receipts")
+    headers = ws.row_values(1)
+    vals = ws.get_all_values()
+    for row_idx in range(2, len(vals) + 1):
+        if str(vals[row_idx - 1][0]).strip() == receipt_id.strip():
+            for col_name, new_val in updates.items():
+                if col_name in headers:
+                    col_idx = headers.index(col_name) + 1
+                    ws.update_cell(row_idx, col_idx, new_val)
+            break
+
+
 def get_list_options() -> list[str]:
     try:
         lists_df = cached_load("Lists")
@@ -192,11 +259,10 @@ def filter_search_sort(df: pd.DataFrame, key_prefix: str, default_sort: str | No
         return df
     cols = list(df.columns)
     def_col = default_sort if default_sort in cols else ("date" if "date" in cols else cols[0])
-    def_idx = cols.index(def_col)
 
     c1, c2, c3 = st.columns([2, 1.2, 1])
-    search_q = c1.text_input("🔎 Search all columns", key=f"{key_prefix}_search", placeholder="Store, item, brand, list, city...")
-    sort_col = c2.selectbox("↕️ Sort by", cols, index=def_idx, key=f"{key_prefix}_sort_col")
+    search_q = c1.text_input("🔎 Search all columns", key=f"{key_prefix}_search", placeholder="Store, item, brand, city...")
+    sort_col = c2.selectbox("↕️ Sort by", cols, index=cols.index(def_col), key=f"{key_prefix}_sort_col")
     sort_asc = c3.selectbox("Order", ["Descending", "Ascending"] if def_col == "date" else ["Ascending", "Descending"], key=f"{key_prefix}_sort_ord") == "Ascending"
 
     out = df.copy()
@@ -220,35 +286,34 @@ def filter_search_sort(df: pd.DataFrame, key_prefix: str, default_sort: str | No
 
 
 st.title("🧾 Smart Receipt Scanner")
-st.caption("Namibian Dollar (N$) tracker — calendar drill-downs, pinned totals, price-history log, smart shopping lists and colour-coded budgets.")
+st.caption("Namibian Dollar (N$) tracker — multi-row mobile navigation, editable metadata dropdowns, store reports and live budgets.")
 
 if not GEMINI_API_KEY or not SHEET_ID or not GCP_SERVICE_ACCOUNT:
     st.error("Missing Streamlit Secrets. Configure GEMINI_API_KEY, SHEET_ID and gcp_service_account.")
     st.stop()
 
+if "active_tab" not in st.session_state:
+    st.session_state["active_tab"] = "scan"
+
+# Multi-row wrapping navigation (no horizontal scrolling on mobile)
+nav_cols = st.columns(5)
+for idx, (tab_key, tab_label) in enumerate(NAV_TABS):
+    with nav_cols[idx % 5]:
+        is_active = st.session_state["active_tab"] == tab_key
+        if st.button(tab_label, key=f"nav_{tab_key}", type="primary" if is_active else "secondary"):
+            st.session_state["active_tab"] = tab_key
+            st.rerun()
+
 if st.button("🔄 Refresh Data from Google Sheets"):
     clear_all_caches()
     st.rerun()
 
+active_tab = st.session_state["active_tab"]
 list_options = get_list_options()
 budget_cats = get_budget_categories()
 
-tab_scan, tab_add, tab_drill, tab_items, tab_price, tab_lists, tab_db, tab_shopping, tab_budget = st.tabs(
-    [
-        "📷 Scan",
-        "➕ Add Manually",
-        "📅 Calendar Drill-Down",
-        "📦 Items Database",
-        "📈 Price History",
-        "🗂️ Custom Lists",
-        "🗄️ Database & Delete",
-        "🛒 Smart Shopping List",
-        "🎯 Budgets",
-    ]
-)
-
-# ---------------- TAB 1: SCAN ----------------
-with tab_scan:
+# ---------------- SCAN ----------------
+if active_tab == "scan":
     mode = st.radio("Capture method", ["Upload / Phone Camera", "Live Browser Camera"], horizontal=True)
     photo = (
         st.file_uploader("Choose or take a receipt photo", type=["jpg", "jpeg", "png", "webp"])
@@ -286,22 +351,32 @@ with tab_scan:
 
             c4, c5, c6 = st.columns(3)
             h["branch_address"] = c4.text_input("Branch / Address", value=h.get("branch_address", ""))
-            h["city_town"] = c5.text_input("City / Town", value=h.get("city_town", ""))
-            h["country"] = c6.text_input("Country", value=h.get("country", ""))
+            h["city_town"] = dropdown_with_other("City / Town", h.get("city_town", ""), CITY_OPTIONS, "scan_city")
+            h["country"] = dropdown_with_other("Country", h.get("country", "Namibia"), COUNTRY_OPTIONS, "scan_country")
 
             c7, c8, c9 = st.columns(3)
-            h["phone"] = c7.text_input("Phone", value=h.get("phone", ""))
+            raw_phone = h.get("phone", "")
+            phone_input = c7.text_input(
+                "Contact Number (blank if not available)",
+                value="" if str(raw_phone).strip().lower() in {"error", "err", "n/a", "none"} else str(raw_phone),
+                placeholder="Not available",
+            )
+            h["phone"] = "" if phone_input.strip().lower() in {"error", "not available"} else phone_input.strip()
             h["vat_number"] = c8.text_input("VAT / Tax No.", value=h.get("vat_number", ""))
             h["invoice_number"] = c9.text_input("Invoice / Receipt No.", value=h.get("invoice_number", ""))
 
             c10, c11, c12, c13 = st.columns(4)
+            h["payment_method"] = dropdown_with_other("Payment Method", h.get("payment_method", "Card"), PAYMENT_OPTIONS, "scan_pay")
+            h["currency"] = dropdown_with_other("Currency", h.get("currency", "NAD"), CURRENCY_OPTIONS, "scan_curr")
             cat_idx = budget_cats.index(h.get("receipt_category")) if h.get("receipt_category") in budget_cats else 0
-            h["receipt_category"] = c10.selectbox("Budget Category", budget_cats, index=cat_idx)
-            purp_idx = PURPOSES.index(h.get("purpose")) if h.get("purpose") in PURPOSES else 0
-            h["purpose"] = c11.selectbox("Purpose", PURPOSES, index=purp_idx)
-            def_idx = list_options.index(h.get("default_list_name")) if h.get("default_list_name") in list_options else 0
-            h["default_list_name"] = c12.selectbox("Default List", list_options, index=def_idx)
+            h["receipt_category"] = c12.selectbox("Budget Category", budget_cats, index=cat_idx)
             h["sync_to_budget"] = c13.toggle("Sync to Budget Feed", value=bool(h.get("sync_to_budget", True)))
+
+            p1, p2 = st.columns(2)
+            purp_idx = PURPOSES.index(h.get("purpose")) if h.get("purpose") in PURPOSES else 0
+            h["purpose"] = p1.selectbox("Purpose", PURPOSES, index=purp_idx)
+            def_idx = list_options.index(h.get("default_list_name")) if h.get("default_list_name") in list_options else 0
+            h["default_list_name"] = p2.selectbox("Default List", list_options, index=def_idx)
 
         edited_items = st.data_editor(
             st.session_state["parsed_items"],
@@ -355,8 +430,8 @@ with tab_scan:
                     st.success(f"Saved as {rid} ({fmt_n(h['grand_total'])}).")
                     st.rerun()
 
-# ---------------- TAB 2: ADD MANUALLY ----------------
-with tab_add:
+# ---------------- ADD MANUALLY ----------------
+elif active_tab == "add":
     st.subheader("Add an Item or Purchase Manually")
     with st.form("manual_item_form", clear_on_submit=True):
         c1, c2, c3 = st.columns(3)
@@ -409,8 +484,8 @@ with tab_add:
                 st.success(f"Saved {m_item} ({rid}) — {fmt_n(m_total)}.")
                 st.rerun()
 
-# ---------------- TAB 3: CALENDAR DRILL-DOWN ----------------
-with tab_drill:
+# ---------------- CALENDAR DRILL-DOWN ----------------
+elif active_tab == "drill":
     st.subheader("📅 Year (Jan–Dec), 7-Day Week & Single-Day Drill-Down")
     try:
         items_df = cached_load("Line_Items")
@@ -430,7 +505,6 @@ with tab_drill:
 
             today = date.today()
             current_monday = today - timedelta(days=today.weekday())
-
             view_mode = st.radio(
                 "View mode",
                 ["Year (Jan–Dec Tree)", "Week (Mon–Sun Calendar)", "Day (Single-Day Breakdown)"],
@@ -465,7 +539,7 @@ with tab_drill:
                         "Total Spent": float(sub["tot_num"].sum()),
                     })
                 m_summary = pd.DataFrame(m_rows)
-                st.bar_chart(m_summary.set_index("Month")["Total Spent"], horizontal=False)
+                st.bar_chart(m_summary.set_index("Month")["Total Spent"])
 
                 disp_m = m_summary.copy()
                 for c in ["Unit Price Sum", "Discount", "Total Spent"]:
@@ -479,7 +553,7 @@ with tab_drill:
                 st.divider()
                 ec1, ec2, ec3 = st.columns([2, 1, 1])
                 sel_m_name = ec1.selectbox("Month to expand", [m[1] for m in months_order], index=today.month - 1)
-                if ec2.button("Expand All Categories"):
+                if ec2.button("Expand All"):
                     st.session_state["expand_all_cats"] = True
                 if ec3.button("Collapse All"):
                     st.session_state["expand_all_cats"] = False
@@ -514,8 +588,7 @@ with tab_drill:
                 wk_num = wk_start.strftime("%Y-W%V")
                 st.caption(f"Week **{wk_num}** ({wk_start.isoformat()} to {(wk_start + timedelta(days=6)).isoformat()})")
 
-                day_rows = []
-                all_wk_frames = []
+                day_rows, all_wk_frames = [], []
                 for offset in range(7):
                     d_obj = wk_start + timedelta(days=offset)
                     d_str = d_obj.isoformat()
@@ -529,13 +602,11 @@ with tab_drill:
                         "Total": float(sub["tot_num"].sum()) if not sub.empty else 0.0,
                     })
                 wk_summary = pd.DataFrame(day_rows)
-                wk_total = float(wk_summary["Total"].sum())
                 render_pinned_totals([
-                    ("Week Total", fmt_n(wk_total)),
+                    ("Week Total", fmt_n(wk_summary["Total"].sum())),
                     ("Total Qty", f"{wk_summary['Quantity'].sum():,.2f}"),
                     ("Total Discounts", fmt_n(wk_summary["Discount"].sum())),
                 ])
-
                 st.bar_chart(wk_summary.set_index("Day")["Total"], horizontal=True)
                 disp_wk = wk_summary.copy()
                 disp_wk["Discount"] = disp_wk["Discount"].map(fmt_n)
@@ -545,7 +616,6 @@ with tab_drill:
                     use_container_width=True,
                     hide_index=True,
                 )
-
                 if all_wk_frames:
                     wk_items = pd.concat(all_wk_frames, ignore_index=True).sort_values(["date", "name"], ascending=[False, True])
                     ordered_wk = pd.DataFrame({
@@ -557,7 +627,6 @@ with tab_drill:
                         "Discount": wk_items["disc_num"].map(fmt_n),
                         "Total": wk_items["tot_num"].map(fmt_n),
                     })
-                    st.markdown("**Week Items Breakdown**")
                     st.dataframe(
                         style_shaded_totals_df(ordered_wk, ["Quantity", "Unit Price", "Discount", "Total"], "Date", ["Unit Price", "Discount", "Total"]),
                         use_container_width=True,
@@ -592,8 +661,64 @@ with tab_drill:
     except Exception as exc:
         st.error(f"Could not load calendar drill-down: {exc}")
 
-# ---------------- TAB 4: ITEMS DATABASE ----------------
-with tab_items:
+# ---------------- STORES & SPENDING ----------------
+elif active_tab == "stores":
+    st.subheader("🏪 Stores & Spending Breakdown")
+    try:
+        rec_df = cached_load("Receipts")
+        items_df = cached_load("Line_Items")
+        if rec_df.empty and items_df.empty:
+            st.info("No store records yet.")
+        else:
+            r = rec_df.copy()
+            r["grand_num"] = clean_num(r.get("grand_total", pd.Series([0] * len(r))))
+            store_summary = (
+                r.groupby("store", as_index=False)
+                .agg(visits=("receipt_id", "count"), spent_num=("grand_num", "sum"))
+                .sort_values("spent_num", ascending=False)
+            )
+            store_summary["avg_per_visit_num"] = store_summary["spent_num"] / store_summary["visits"].replace(0, 1)
+            store_summary["Total Spent"] = store_summary["spent_num"].map(fmt_n)
+            store_summary["Avg / Visit"] = store_summary["avg_per_visit_num"].map(fmt_n)
+
+            render_pinned_totals([
+                ("Stores Visited", f"{len(store_summary)}"),
+                ("Total Visits", f"{int(store_summary['visits'].sum())}"),
+                ("Total Spend", fmt_n(store_summary["spent_num"].sum())),
+            ])
+
+            chart_metric = st.radio("Chart metric", ["Most Visited Stores (Visits)", "Highest Spend Stores (N$)"], horizontal=True)
+            if chart_metric.startswith("Most Visited"):
+                st.bar_chart(store_summary.sort_values("visits", ascending=False).set_index("store")["visits"], horizontal=True)
+            else:
+                st.bar_chart(store_summary.set_index("store")["spent_num"], horizontal=True)
+
+            st.dataframe(
+                style_shaded_totals_df(
+                    store_summary[["store", "visits", "Avg / Visit", "Total Spent"]],
+                    ["visits", "Total Spent"],
+                    "store",
+                    ["Total Spent"],
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            if not r.empty:
+                st.divider()
+                chosen_store = st.selectbox("Inspect store details", sorted(r["store"].dropna().astype(str).unique().tolist()))
+                s_rec = r[r["store"] == chosen_store].copy()
+                s_rec["phone_clean"] = s_rec.get("phone", "").map(clean_phone_display)
+                st.dataframe(
+                    s_rec[["date", "time", "branch_address", "city_town", "country", "phone_clean", "payment_method", "grand_total"]],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+    except Exception as exc:
+        st.error(f"Could not load stores report: {exc}")
+
+# ---------------- ITEMS DATABASE ----------------
+elif active_tab == "items":
     st.subheader("📦 Items Database")
     try:
         items_df = cached_load("Line_Items")
@@ -639,8 +764,8 @@ with tab_items:
     except Exception as exc:
         st.error(f"Could not build Items Database: {exc}")
 
-# ---------------- TAB 5: PRICE HISTORY ----------------
-with tab_price:
+# ---------------- PRICE HISTORY ----------------
+elif active_tab == "price":
     st.subheader("📈 Price History Across Time")
     try:
         ph_df = cached_load("Price_History")
@@ -653,8 +778,8 @@ with tab_price:
     except Exception as exc:
         st.error(f"Could not load Price_History: {exc}")
 
-# ---------------- TAB 6: CUSTOM LISTS ----------------
-with tab_lists:
+# ---------------- CUSTOM LISTS ----------------
+elif active_tab == "lists":
     st.subheader("🗂️ Custom Lists & Spend Reports")
     with st.expander("Create a New Custom List"):
         with st.form("create_list_form", clear_on_submit=True):
@@ -722,9 +847,9 @@ with tab_lists:
     except Exception as exc:
         st.error(f"Could not load lists: {exc}")
 
-# ---------------- TAB 7: DATABASE & DELETE ----------------
-with tab_db:
-    st.subheader("🗄️ Live Google Sheets Database & Duplicate Removal")
+# ---------------- DATABASE & DELETE ----------------
+elif active_tab == "db":
+    st.subheader("🗄️ Live Google Sheets Database, Edit & Delete")
     table_choice = st.radio("Select sheet tab", ["Receipts", "Line_Items", "Budget_Feed", "Lists", "Budgets", "Price_History"], horizontal=True)
     try:
         raw_df = cached_load(table_choice)
@@ -733,12 +858,15 @@ with tab_db:
         else:
             filtered = filter_search_sort(raw_df, f"db_{table_choice}")
             if table_choice == "Receipts":
+                disp_df = filtered.copy()
+                if "phone" in disp_df.columns:
+                    disp_df["phone"] = disp_df["phone"].map(clean_phone_display)
                 render_pinned_totals([
-                    ("Subtotal", fmt_n(clean_num(filtered.get("subtotal", pd.Series([0]))).sum())),
-                    ("VAT", fmt_n(clean_num(filtered.get("vat_amount", pd.Series([0]))).sum())),
-                    ("Grand Total", fmt_n(clean_num(filtered.get("grand_total", pd.Series([0]))).sum())),
+                    ("Subtotal", fmt_n(clean_num(disp_df.get("subtotal", pd.Series([0]))).sum())),
+                    ("VAT", fmt_n(clean_num(disp_df.get("vat_amount", pd.Series([0]))).sum())),
+                    ("Grand Total", fmt_n(clean_num(disp_df.get("grand_total", pd.Series([0]))).sum())),
                 ])
-                disp = style_shaded_totals_df(filtered, ["subtotal", "discount_total", "vat_amount", "grand_total"], "receipt_id", ["subtotal", "discount_total", "vat_amount", "grand_total"])
+                disp = style_shaded_totals_df(disp_df, ["subtotal", "discount_total", "vat_amount", "grand_total"], "receipt_id", ["subtotal", "discount_total", "vat_amount", "grand_total"])
             elif table_choice == "Line_Items":
                 render_pinned_totals([
                     ("Quantity", f"{clean_num(filtered.get('quantity', pd.Series([0]))).sum():,.2f}"),
@@ -759,6 +887,37 @@ with tab_db:
             st.dataframe(disp, use_container_width=True, hide_index=True)
 
             if table_choice == "Receipts":
+                st.divider()
+                st.markdown("### Edit Existing Receipt Metadata")
+                rec_labels = [
+                    f"{r.get('receipt_id', '')} | {r.get('date', '')} | {r.get('store', '')} | Country: {r.get('country', '')}"
+                    for _, r in raw_df.iterrows()
+                ]
+                edit_sel = st.selectbox("Select receipt to fix", rec_labels, key="edit_rcp_sel")
+                rec_row = raw_df.iloc[rec_labels.index(edit_sel)]
+                ec1, ec2, ec3, ec4 = st.columns(4)
+                new_country = dropdown_with_other("Country", str(rec_row.get("country", "Namibia")), COUNTRY_OPTIONS, "edit_country")
+                new_city = dropdown_with_other("City / Town", str(rec_row.get("city_town", "")), CITY_OPTIONS, "edit_city")
+                new_pay = dropdown_with_other("Payment Method", str(rec_row.get("payment_method", "Card")), PAYMENT_OPTIONS, "edit_pay")
+                new_phone_txt = st.text_input(
+                    "Phone (blank = Not available)",
+                    value="" if clean_phone_display(rec_row.get("phone", "")) == "Not available" else str(rec_row.get("phone", "")),
+                    key="edit_phone_txt",
+                )
+                if st.button("Save Receipt Metadata Fix"):
+                    update_receipt_metadata(
+                        str(rec_row.get("receipt_id", "")),
+                        {
+                            "country": new_country,
+                            "city_town": new_city,
+                            "payment_method": new_pay,
+                            "phone": new_phone_txt.strip(),
+                        },
+                    )
+                    clear_all_caches()
+                    st.success("Receipt metadata updated.")
+                    st.rerun()
+
                 st.divider()
                 dups = find_duplicate_receipts(raw_df)
                 if not dups.empty:
@@ -784,8 +943,8 @@ with tab_db:
     except Exception as exc:
         st.error(f"Could not load {table_choice}: {exc}")
 
-# ---------------- TAB 8: SMART SHOPPING LIST ----------------
-with tab_shopping:
+# ---------------- SMART SHOPPING LIST ----------------
+elif active_tab == "shopping":
     st.subheader("🛒 Smart Shopping List — Auto-Cheapest Shop & Variants")
     try:
         items_df = cached_load("Line_Items")
@@ -846,8 +1005,8 @@ with tab_shopping:
     except Exception as exc:
         st.error(f"Could not build smart shopping list: {exc}")
 
-# ---------------- TAB 9: BUDGETS ----------------
-with tab_budget:
+# ---------------- BUDGETS ----------------
+elif active_tab == "budget":
     st.subheader("🎯 Budgets vs Actual (Green = Within, Red = Overspent)")
     try:
         bf_df = cached_load("Budget_Feed")
