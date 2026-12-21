@@ -20,14 +20,53 @@ st.set_page_config(page_title="Smart Receipt Scanner", page_icon="🧾", layout=
 st.markdown(
     """
     <style>
-    .stButton > button { width: 100%; border-radius: 10px; padding: 0.6rem 1rem; font-weight: 600; }
-    [data-testid="stMetric"] {
-        background: rgba(128, 128, 128, 0.08);
-        border: 1px solid rgba(128, 128, 128, 0.18);
+    .stButton > button {
+        width: 100%;
         border-radius: 12px;
-        padding: 12px 16px;
+        padding: 0.65rem 1rem;
+        font-weight: 600;
+    }
+    [data-testid="stMetric"] {
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(59, 130, 246, 0.06));
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-radius: 14px;
+        padding: 14px 16px;
     }
     [data-testid="stMetricValue"] { font-size: 1.25rem; font-weight: 700; }
+    .pinned-total-bar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        background: #eef6f0;
+        color: #0f172a;
+        border: 1px solid #86efac;
+        border-left: 5px solid #16a34a;
+        border-radius: 10px;
+        padding: 10px 16px;
+        margin: 8px 0 12px 0;
+        font-weight: 700;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+    }
+    .budget-track {
+        width: 100%;
+        height: 12px;
+        background: #e2e8f0;
+        border-radius: 999px;
+        overflow: hidden;
+        margin: 6px 0 14px 0;
+    }
+    .budget-fill-ok {
+        height: 100%;
+        background: #16a34a;
+        border-radius: 999px;
+    }
+    .budget-fill-over {
+        height: 100%;
+        background: #dc2626;
+        border-radius: 999px;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -52,7 +91,17 @@ def clean_num(series: pd.Series) -> pd.Series:
     ).fillna(0.0)
 
 
-def append_totals_row(df: pd.DataFrame, sum_cols: list[str], label_col: str | None = None, currency_cols: list[str] | None = None) -> pd.DataFrame:
+def render_pinned_totals(items: list[tuple[str, str]]) -> None:
+    spans = "".join(f"<span>{label}: <u>{value}</u></span>" for label, value in items)
+    st.markdown(f'<div class="pinned-total-bar">📌 Totals → {spans}</div>', unsafe_allow_html=True)
+
+
+def style_shaded_totals_df(
+    df: pd.DataFrame,
+    sum_cols: list[str],
+    label_col: str | None = None,
+    currency_cols: list[str] | None = None,
+):
     if df.empty:
         return df
     currency_cols = currency_cols or []
@@ -64,7 +113,15 @@ def append_totals_row(df: pd.DataFrame, sum_cols: list[str], label_col: str | No
         if c in out.columns:
             val = float(clean_num(out[c]).sum())
             total_row[c] = fmt_n(val) if c in currency_cols else round(val, 2)
-    return pd.concat([out, pd.DataFrame([total_row])], ignore_index=True)
+    combined = pd.concat([out, pd.DataFrame([total_row])], ignore_index=True)
+    last_idx = len(combined) - 1
+
+    def _shade_last(row):
+        if row.name == last_idx:
+            return ["background-color: #dcfce7; color: #052e16; font-weight: 700;"] * len(row)
+        return [""] * len(row)
+
+    return combined.style.apply(_shade_last, axis=1)
 
 
 GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
@@ -138,12 +195,12 @@ def filter_search_sort(df: pd.DataFrame, key_prefix: str, default_sort: str | No
     def_idx = cols.index(def_col)
 
     c1, c2, c3 = st.columns([2, 1.2, 1])
-    search_q = c1.text_input("Search all columns", key=f"{key_prefix}_search", placeholder="Store, item, brand, list, city...")
-    sort_col = c2.selectbox("Sort by column", cols, index=def_idx, key=f"{key_prefix}_sort_col")
+    search_q = c1.text_input("🔎 Search all columns", key=f"{key_prefix}_search", placeholder="Store, item, brand, list, city...")
+    sort_col = c2.selectbox("↕️ Sort by", cols, index=def_idx, key=f"{key_prefix}_sort_col")
     sort_asc = c3.selectbox("Order", ["Descending", "Ascending"] if def_col == "date" else ["Ascending", "Descending"], key=f"{key_prefix}_sort_ord") == "Ascending"
 
     out = df.copy()
-    with st.expander("Filter columns", expanded=False):
+    with st.expander("🎛️ Filter columns", expanded=False):
         filter_cols = st.multiselect("Choose columns to filter", cols, key=f"{key_prefix}_fcols")
         for col in filter_cols:
             vals = sorted(out[col].dropna().astype(str).unique().tolist())
@@ -162,14 +219,14 @@ def filter_search_sort(df: pd.DataFrame, key_prefix: str, default_sort: str | No
     return out
 
 
-st.title("Smart Receipt Scanner")
-st.caption("Modern Namibian Dollar (N$) spending tracker — Year/Month/Week/Day drill-downs, price-history log, auto-cheapest shopping lists and live budgets.")
+st.title("🧾 Smart Receipt Scanner")
+st.caption("Namibian Dollar (N$) tracker — calendar drill-downs, pinned totals, price-history log, smart shopping lists and colour-coded budgets.")
 
 if not GEMINI_API_KEY or not SHEET_ID or not GCP_SERVICE_ACCOUNT:
     st.error("Missing Streamlit Secrets. Configure GEMINI_API_KEY, SHEET_ID and gcp_service_account.")
     st.stop()
 
-if st.button("Refresh Data from Google Sheets"):
+if st.button("🔄 Refresh Data from Google Sheets"):
     clear_all_caches()
     st.rerun()
 
@@ -178,15 +235,15 @@ budget_cats = get_budget_categories()
 
 tab_scan, tab_add, tab_drill, tab_items, tab_price, tab_lists, tab_db, tab_shopping, tab_budget = st.tabs(
     [
-        "Scan",
-        "Add Manually",
-        "Year / Week Drill-Down",
-        "Items Database",
-        "Price History",
-        "Custom Lists",
-        "Database & Delete",
-        "Smart Shopping List",
-        "Budgets",
+        "📷 Scan",
+        "➕ Add Manually",
+        "📅 Calendar Drill-Down",
+        "📦 Items Database",
+        "📈 Price History",
+        "🗂️ Custom Lists",
+        "🗄️ Database & Delete",
+        "🛒 Smart Shopping List",
+        "🎯 Budgets",
     ]
 )
 
@@ -260,6 +317,7 @@ with tab_scan:
             disc_s = clean_num(edited_items.get("discount", pd.Series([0.0] * len(edited_items))))
             tot_s = clean_num(edited_items.get("total_price", qty_s * up_s - disc_s))
             live_disc, live_total = float(disc_s.sum()), float(tot_s.sum())
+            render_pinned_totals([("Qty", f"{qty_s.sum():,.2f}"), ("Discounts", fmt_n(live_disc)), ("Line Total", fmt_n(live_total))])
         else:
             live_disc, live_total = 0.0, float(h.get("grand_total", 0.0))
 
@@ -275,9 +333,9 @@ with tab_scan:
             if dc1.button("Accept & Save Anyway", type="primary"):
                 rid = save_receipt_bundle(SHEET_ID, GCP_SERVICE_ACCOUNT, h, edited_items)
                 clear_all_caches()
-                st.success(f"Saved duplicate receipt as {rid}.")
                 for k in ["parsed_header", "parsed_items", "pending_dup_confirm"]:
                     st.session_state.pop(k, None)
+                st.success(f"Saved duplicate receipt as {rid}.")
                 st.rerun()
             if dc2.button("Reject & Discard"):
                 for k in ["parsed_header", "parsed_items", "pending_dup_confirm"]:
@@ -292,9 +350,9 @@ with tab_scan:
                 else:
                     rid = save_receipt_bundle(SHEET_ID, GCP_SERVICE_ACCOUNT, h, edited_items)
                     clear_all_caches()
-                    st.success(f"Saved as {rid} ({fmt_n(h['grand_total'])}).")
                     st.session_state.pop("parsed_header", None)
                     st.session_state.pop("parsed_items", None)
+                    st.success(f"Saved as {rid} ({fmt_n(h['grand_total'])}).")
                     st.rerun()
 
 # ---------------- TAB 2: ADD MANUALLY ----------------
@@ -303,21 +361,21 @@ with tab_add:
     with st.form("manual_item_form", clear_on_submit=True):
         c1, c2, c3 = st.columns(3)
         m_date = c1.date_input("Date", value=date.today()).isoformat()
-        m_store = c2.text_input("Store / Shop", placeholder="e.g. Checkers, Spar, WB Hardware")
-        m_item = c3.text_input("Item Name", placeholder="e.g. Brown Bread 700g")
+        m_item = c2.text_input("Item Name", placeholder="e.g. Brown Bread 700g")
+        m_store = c3.text_input("Store / Shop", placeholder="e.g. Checkers, Spar, WB Hardware")
 
         c4, c5, c6, c7 = st.columns(4)
-        m_brand = c4.text_input("Brand", value="Unknown")
-        m_cat = c5.selectbox("Budget Category", budget_cats)
-        m_pack = c6.text_input("Pack Size / Unit", placeholder="e.g. 2L, 700g")
-        m_list = c7.selectbox("Assign to List", list_options)
+        m_qty = c4.number_input("Quantity", min_value=0.01, value=1.0, step=1.0)
+        m_unit = c5.number_input("Unit Price (N$)", min_value=0.0, value=0.0, step=0.01)
+        m_disc = c6.number_input("Discount (N$)", min_value=0.0, value=0.0, step=0.01)
+        m_total = round(m_qty * m_unit - m_disc, 2)
+        c7.metric("Line Total", fmt_n(m_total))
 
         c8, c9, c10, c11 = st.columns(4)
-        m_qty = c8.number_input("Quantity", min_value=0.01, value=1.0, step=1.0)
-        m_unit = c9.number_input("Unit Price (N$)", min_value=0.0, value=0.0, step=0.01)
-        m_disc = c10.number_input("Discount (N$)", min_value=0.0, value=0.0, step=0.01)
-        m_total = round(m_qty * m_unit - m_disc, 2)
-        c11.metric("Line Total", fmt_n(m_total))
+        m_brand = c8.text_input("Brand", value="Unknown")
+        m_cat = c9.selectbox("Budget Category", budget_cats)
+        m_pack = c10.text_input("Pack Size / Unit", placeholder="e.g. 2L, 700g")
+        m_list = c11.selectbox("Assign to List", list_options)
 
         c12, c13, c14 = st.columns(3)
         m_purpose = c12.selectbox("Purpose", PURPOSES)
@@ -351,9 +409,9 @@ with tab_add:
                 st.success(f"Saved {m_item} ({rid}) — {fmt_n(m_total)}.")
                 st.rerun()
 
-# ---------------- TAB 3: YEAR / WEEK DRILL-DOWN ----------------
+# ---------------- TAB 3: CALENDAR DRILL-DOWN ----------------
 with tab_drill:
-    st.subheader("Year (Jan–Dec) & 7-Day Week Drill-Down")
+    st.subheader("📅 Year (Jan–Dec), 7-Day Week & Single-Day Drill-Down")
     try:
         items_df = cached_load("Line_Items")
         if items_df.empty:
@@ -363,9 +421,6 @@ with tab_drill:
             df["dt"] = pd.to_datetime(df["date"], errors="coerce")
             df["year"] = df["dt"].dt.year.fillna(0).astype(int)
             df["month_num"] = df["dt"].dt.month.fillna(0).astype(int)
-            df["month_name"] = df["dt"].dt.strftime("%B")
-            df["week"] = df["dt"].dt.strftime("%Y-W%V")
-            df["day"] = df["dt"].dt.strftime("%Y-%m-%d (%a)")
             df["qty_num"] = clean_num(df.get("quantity", pd.Series([0] * len(df))))
             df["unit_num"] = clean_num(df.get("unit_price", pd.Series([0] * len(df))))
             df["disc_num"] = clean_num(df.get("discount", pd.Series([0] * len(df))))
@@ -373,19 +428,27 @@ with tab_drill:
             df["cat"] = df.get("item_category", "Other").replace("", "Other").fillna("Other")
             df["name"] = df.get("standard_name", df.get("raw_item_name", "")).astype(str).str.strip()
 
-            view_mode = st.radio("Drill-down view", ["Year (January–December)", "Week (7-Day Breakdown)"], horizontal=True)
+            today = date.today()
+            current_monday = today - timedelta(days=today.weekday())
 
-            if view_mode == "Year (January–December)":
+            view_mode = st.radio(
+                "View mode",
+                ["Year (Jan–Dec Tree)", "Week (Mon–Sun Calendar)", "Day (Single-Day Breakdown)"],
+                horizontal=True,
+            )
+
+            if view_mode == "Year (Jan–Dec Tree)":
                 years = sorted([y for y in df["year"].unique().tolist() if y > 0], reverse=True)
-                sel_year = st.selectbox("Select Year", years)
+                default_y_idx = years.index(today.year) if today.year in years else 0
+                sel_year = st.selectbox("Select Year", years or [today.year], index=default_y_idx)
                 y_df = df[df["year"] == sel_year].copy()
 
-                m1, m2, m3 = st.columns(3)
-                m1.metric(f"{sel_year} Total Spent", fmt_n(y_df["tot_num"].sum()))
-                m2.metric("Total Quantity", f"{y_df['qty_num'].sum():,.2f}")
-                m3.metric("Total Discounts", fmt_n(y_df["disc_num"].sum()))
+                render_pinned_totals([
+                    (f"{sel_year} Spend", fmt_n(y_df["tot_num"].sum())),
+                    ("Quantity", f"{y_df['qty_num'].sum():,.2f}"),
+                    ("Discounts", fmt_n(y_df["disc_num"].sum())),
+                ])
 
-                # January to December bar chart & table
                 months_order = [
                     (1, "January"), (2, "February"), (3, "March"), (4, "April"),
                     (5, "May"), (6, "June"), (7, "July"), (8, "August"),
@@ -394,70 +457,144 @@ with tab_drill:
                 m_rows = []
                 for m_num, m_name in months_order:
                     sub = y_df[y_df["month_num"] == m_num]
-                    m_rows.append(
-                        {
-                            "month": m_name,
-                            "quantity": round(float(sub["qty_num"].sum()), 2),
-                            "unit_price_sum": float(sub["unit_num"].sum()),
-                            "discount": float(sub["disc_num"].sum()),
-                            "total_spent": float(sub["tot_num"].sum()),
-                        }
-                    )
+                    m_rows.append({
+                        "Month": m_name,
+                        "Quantity": round(float(sub["qty_num"].sum()), 2),
+                        "Unit Price Sum": float(sub["unit_num"].sum()),
+                        "Discount": float(sub["disc_num"].sum()),
+                        "Total Spent": float(sub["tot_num"].sum()),
+                    })
                 m_summary = pd.DataFrame(m_rows)
-                st.bar_chart(m_summary.set_index("month")["total_spent"])
+                st.bar_chart(m_summary.set_index("Month")["Total Spent"], horizontal=False)
 
                 disp_m = m_summary.copy()
-                for c in ["unit_price_sum", "discount", "total_spent"]:
+                for c in ["Unit Price Sum", "Discount", "Total Spent"]:
                     disp_m[c] = disp_m[c].map(fmt_n)
                 st.dataframe(
-                    append_totals_row(disp_m, ["quantity", "unit_price_sum", "discount", "total_spent"], "month", ["unit_price_sum", "discount", "total_spent"]),
+                    style_shaded_totals_df(disp_m, ["Quantity", "Unit Price Sum", "Discount", "Total Spent"], "Month", ["Unit Price Sum", "Discount", "Total Spent"]),
                     use_container_width=True,
                     hide_index=True,
                 )
 
                 st.divider()
-                st.markdown("### Expandable Categories by Month (Alphabetical)")
-                active_months = sorted(y_df["month_num"].unique().tolist())
-                if active_months:
-                    sel_m_name = st.selectbox(
-                        "Inspect month categories",
-                        [dict(months_order)[m] for m in active_months],
-                        index=len(active_months) - 1,
-                    )
-                    sel_m_num = {v: k for k, v in months_order}[sel_m_name]
-                    m_df = y_df[y_df["month_num"] == sel_m_num].copy()
+                ec1, ec2, ec3 = st.columns([2, 1, 1])
+                sel_m_name = ec1.selectbox("Month to expand", [m[1] for m in months_order], index=today.month - 1)
+                if ec2.button("Expand All Categories"):
+                    st.session_state["expand_all_cats"] = True
+                if ec3.button("Collapse All"):
+                    st.session_state["expand_all_cats"] = False
+                expand_default = bool(st.session_state.get("expand_all_cats", False))
+
+                sel_m_num = {v: k for k, v in months_order}[sel_m_name]
+                m_df = y_df[y_df["month_num"] == sel_m_num].copy()
+                if m_df.empty:
+                    st.info(f"No items recorded for {sel_m_name} {sel_year}.")
+                else:
                     for cat_name in sorted(m_df["cat"].unique().tolist()):
-                        c_df = m_df[m_df["cat"] == cat_name].sort_values("name")
-                        with st.expander(f"{cat_name} — {fmt_n(c_df['tot_num'].sum())} ({len(c_df)} items)"):
-                            t_df = c_df[["date", "store", "name", "quantity", "unit_price", "discount", "total_price"]].copy()
-                            t_df = append_totals_row(t_df, ["quantity", "unit_price", "discount", "total_price"], "date", ["unit_price", "discount", "total_price"])
-                            st.dataframe(t_df, use_container_width=True, hide_index=True)
+                        c_df = m_df[m_df["cat"] == cat_name].sort_values(["date", "name"], ascending=[False, True])
+                        with st.expander(f"{cat_name} — {fmt_n(c_df['tot_num'].sum())} ({len(c_df)} items)", expanded=expand_default):
+                            ordered = pd.DataFrame({
+                                "Date": c_df["date"],
+                                "Item Name": c_df["name"],
+                                "Quantity": c_df["qty_num"],
+                                "Store": c_df["store"],
+                                "Unit Price": c_df["unit_num"].map(fmt_n),
+                                "Discount": c_df["disc_num"].map(fmt_n),
+                                "Total": c_df["tot_num"].map(fmt_n),
+                            })
+                            st.dataframe(
+                                style_shaded_totals_df(ordered, ["Quantity", "Unit Price", "Discount", "Total"], "Date", ["Unit Price", "Discount", "Total"]),
+                                use_container_width=True,
+                                hide_index=True,
+                            )
+
+            elif view_mode == "Week (Mon–Sun Calendar)":
+                picked = st.date_input("Pick a date in the week (snaps to Monday–Sunday)", value=current_monday)
+                wk_start = picked - timedelta(days=picked.weekday())
+                wk_num = wk_start.strftime("%Y-W%V")
+                st.caption(f"Week **{wk_num}** ({wk_start.isoformat()} to {(wk_start + timedelta(days=6)).isoformat()})")
+
+                day_rows = []
+                all_wk_frames = []
+                for offset in range(7):
+                    d_obj = wk_start + timedelta(days=offset)
+                    d_str = d_obj.isoformat()
+                    sub = df[df["dt"].dt.date == d_obj]
+                    if not sub.empty:
+                        all_wk_frames.append(sub)
+                    day_rows.append({
+                        "Day": f"{d_obj.strftime('%a')} ({d_str})",
+                        "Quantity": round(float(sub["qty_num"].sum()), 2) if not sub.empty else 0.0,
+                        "Discount": float(sub["disc_num"].sum()) if not sub.empty else 0.0,
+                        "Total": float(sub["tot_num"].sum()) if not sub.empty else 0.0,
+                    })
+                wk_summary = pd.DataFrame(day_rows)
+                wk_total = float(wk_summary["Total"].sum())
+                render_pinned_totals([
+                    ("Week Total", fmt_n(wk_total)),
+                    ("Total Qty", f"{wk_summary['Quantity'].sum():,.2f}"),
+                    ("Total Discounts", fmt_n(wk_summary["Discount"].sum())),
+                ])
+
+                st.bar_chart(wk_summary.set_index("Day")["Total"], horizontal=True)
+                disp_wk = wk_summary.copy()
+                disp_wk["Discount"] = disp_wk["Discount"].map(fmt_n)
+                disp_wk["Total"] = disp_wk["Total"].map(fmt_n)
+                st.dataframe(
+                    style_shaded_totals_df(disp_wk, ["Quantity", "Discount", "Total"], "Day", ["Discount", "Total"]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                if all_wk_frames:
+                    wk_items = pd.concat(all_wk_frames, ignore_index=True).sort_values(["date", "name"], ascending=[False, True])
+                    ordered_wk = pd.DataFrame({
+                        "Date": wk_items["date"],
+                        "Item Name": wk_items["name"],
+                        "Quantity": wk_items["qty_num"],
+                        "Store": wk_items["store"],
+                        "Unit Price": wk_items["unit_num"].map(fmt_n),
+                        "Discount": wk_items["disc_num"].map(fmt_n),
+                        "Total": wk_items["tot_num"].map(fmt_n),
+                    })
+                    st.markdown("**Week Items Breakdown**")
+                    st.dataframe(
+                        style_shaded_totals_df(ordered_wk, ["Quantity", "Unit Price", "Discount", "Total"], "Date", ["Unit Price", "Discount", "Total"]),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
 
             else:
-                weeks = sorted([w for w in df["week"].dropna().unique().tolist() if w], reverse=True)
-                sel_week = st.selectbox("Select Week", weeks)
-                w_df = df[df["week"] == sel_week].copy()
-
-                w1, w2, w3 = st.columns(3)
-                w1.metric(f"{sel_week} Total Spent", fmt_n(w_df["tot_num"].sum()))
-                w2.metric("Total Quantity", f"{w_df['qty_num'].sum():,.2f}")
-                w3.metric("Unique Stores", f"{w_df['store'].nunique()}")
-
-                d_sum = w_df.groupby("day", as_index=False)["tot_num"].sum().sort_values("day")
-                st.bar_chart(d_sum.set_index("day")["tot_num"])
-
-                for d_label in sorted(w_df["day"].unique().tolist()):
-                    sub_d = w_df[w_df["day"] == d_label].sort_values(["store", "name"])
-                    with st.expander(f"{d_label} — {fmt_n(sub_d['tot_num'].sum())} ({len(sub_d)} items)"):
-                        disp_d = sub_d[["store", "name", "cat", "quantity", "unit_price", "discount", "total_price"]].copy()
-                        disp_d = append_totals_row(disp_d, ["quantity", "unit_price", "discount", "total_price"], "store", ["unit_price", "discount", "total_price"])
-                        st.dataframe(disp_d, use_container_width=True, hide_index=True)
+                sel_day = st.date_input("Select Day", value=today)
+                d_df = df[df["dt"].dt.date == sel_day].sort_values(["name", "store"])
+                render_pinned_totals([
+                    (f"{sel_day.isoformat()} Spend", fmt_n(d_df["tot_num"].sum())),
+                    ("Items", f"{len(d_df)}"),
+                    ("Quantity", f"{d_df['qty_num'].sum():,.2f}"),
+                ])
+                if d_df.empty:
+                    st.info(f"No purchases recorded on {sel_day.isoformat()} — Total: N$ 0.00.")
+                else:
+                    ordered_d = pd.DataFrame({
+                        "Date": d_df["date"],
+                        "Item Name": d_df["name"],
+                        "Quantity": d_df["qty_num"],
+                        "Store": d_df["store"],
+                        "Unit Price": d_df["unit_num"].map(fmt_n),
+                        "Discount": d_df["disc_num"].map(fmt_n),
+                        "Total": d_df["tot_num"].map(fmt_n),
+                    })
+                    st.dataframe(
+                        style_shaded_totals_df(ordered_d, ["Quantity", "Unit Price", "Discount", "Total"], "Date", ["Unit Price", "Discount", "Total"]),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
     except Exception as exc:
-        st.error(f"Could not load drill-down: {exc}")
+        st.error(f"Could not load calendar drill-down: {exc}")
 
 # ---------------- TAB 4: ITEMS DATABASE ----------------
 with tab_items:
-    st.subheader("Items Database — Frequency, Quantities & Totals")
+    st.subheader("📦 Items Database")
     try:
         items_df = cached_load("Line_Items")
         if items_df.empty:
@@ -480,17 +617,22 @@ with tab_items:
                 )
                 .sort_values("name")
             )
-            agg["min_unit_price"] = agg["min_unit_num"].map(fmt_n)
-            agg["avg_unit_price"] = agg["avg_unit_num"].map(fmt_n)
-            agg["total_spent"] = agg["total_spent_num"].map(fmt_n)
+            agg["Min Unit Price"] = agg["min_unit_num"].map(fmt_n)
+            agg["Avg Unit Price"] = agg["avg_unit_num"].map(fmt_n)
+            agg["Total Spent"] = agg["total_spent_num"].map(fmt_n)
 
             shown = filter_search_sort(
-                agg[["name", "times_purchased", "total_qty", "min_unit_price", "avg_unit_price", "total_spent"]],
+                agg[["name", "times_purchased", "total_qty", "Min Unit Price", "Avg Unit Price", "Total Spent"]],
                 "items_catalogue",
                 default_sort="name",
             )
+            render_pinned_totals([
+                ("Unique Items", f"{len(shown)}"),
+                ("Total Qty", f"{shown['total_qty'].sum():,.2f}"),
+                ("Total Spent", fmt_n(agg["total_spent_num"].sum())),
+            ])
             st.dataframe(
-                append_totals_row(shown, ["times_purchased", "total_qty", "total_spent"], "name", ["total_spent"]),
+                style_shaded_totals_df(shown, ["times_purchased", "total_qty", "Total Spent"], "name", ["Total Spent"]),
                 use_container_width=True,
                 hide_index=True,
             )
@@ -499,20 +641,21 @@ with tab_items:
 
 # ---------------- TAB 5: PRICE HISTORY ----------------
 with tab_price:
-    st.subheader("Item Price History Across Time")
+    st.subheader("📈 Price History Across Time")
     try:
         ph_df = cached_load("Price_History")
         if ph_df.empty:
-            st.info("No price changes logged yet. Whenever a newly scanned or manual item has a different unit price at the same store, it will be logged here automatically.")
+            st.info("No price changes logged yet.")
         else:
             shown = filter_search_sort(ph_df, "price_hist", default_sort="date_changed")
+            render_pinned_totals([("Price Changes", f"{len(shown)}")])
             st.dataframe(shown, use_container_width=True, hide_index=True)
     except Exception as exc:
         st.error(f"Could not load Price_History: {exc}")
 
 # ---------------- TAB 6: CUSTOM LISTS ----------------
 with tab_lists:
-    st.subheader("Custom Lists & Spend Reports (e.g. Home Improvement)")
+    st.subheader("🗂️ Custom Lists & Spend Reports")
     with st.expander("Create a New Custom List"):
         with st.form("create_list_form", clear_on_submit=True):
             lc1, lc2, lc3 = st.columns([2, 3, 1])
@@ -539,9 +682,10 @@ with tab_lists:
                 .agg(items_count=("tot_num", "count"), total_qty=("qty_num", "sum"), spent_num=("tot_num", "sum"))
                 .sort_values("list_name")
             )
-            roll["total_spent"] = roll["spent_num"].map(fmt_n)
+            roll["Total Spent"] = roll["spent_num"].map(fmt_n)
+            render_pinned_totals([("All Lists Total", fmt_n(df["tot_num"].sum())), ("Total Qty", f"{df['qty_num'].sum():,.2f}")])
             st.dataframe(
-                append_totals_row(roll[["list_name", "items_count", "total_qty", "total_spent"]], ["items_count", "total_qty", "total_spent"], "list_name", ["total_spent"]),
+                style_shaded_totals_df(roll[["list_name", "items_count", "total_qty", "Total Spent"]], ["items_count", "total_qty", "Total Spent"], "list_name", ["Total Spent"]),
                 use_container_width=True,
                 hide_index=True,
             )
@@ -559,7 +703,9 @@ with tab_lists:
             r2.metric("Items", f"{len(sub)}")
             r3.metric("Target / Remaining", f"{fmt_n(target_val)} / {fmt_n(target_val - sub_total)}")
             if target_val > 0:
-                st.progress(min(sub_total / target_val, 1.0))
+                pct = min((sub_total / target_val) * 100, 100.0)
+                fill_cls = "budget-fill-over" if sub_total > target_val else "budget-fill-ok"
+                st.markdown(f'<div class="budget-track"><div class="{fill_cls}" style="width:{pct:.1f}%"></div></div>', unsafe_allow_html=True)
 
             item_labels = [
                 f"Row {int(r['sheet_row'])}: {r.get('date', '')} | {r.get('store', '')} | {r.get('standard_name', '')} ({fmt_n(r['tot_num'])}) [{r['list_name']}]"
@@ -578,7 +724,7 @@ with tab_lists:
 
 # ---------------- TAB 7: DATABASE & DELETE ----------------
 with tab_db:
-    st.subheader("Live Google Sheets Database & Duplicate Removal")
+    st.subheader("🗄️ Live Google Sheets Database & Duplicate Removal")
     table_choice = st.radio("Select sheet tab", ["Receipts", "Line_Items", "Budget_Feed", "Lists", "Budgets", "Price_History"], horizontal=True)
     try:
         raw_df = cached_load(table_choice)
@@ -587,26 +733,36 @@ with tab_db:
         else:
             filtered = filter_search_sort(raw_df, f"db_{table_choice}")
             if table_choice == "Receipts":
-                disp = append_totals_row(filtered, ["subtotal", "discount_total", "vat_amount", "grand_total"], "receipt_id", ["subtotal", "discount_total", "vat_amount", "grand_total"])
+                render_pinned_totals([
+                    ("Subtotal", fmt_n(clean_num(filtered.get("subtotal", pd.Series([0]))).sum())),
+                    ("VAT", fmt_n(clean_num(filtered.get("vat_amount", pd.Series([0]))).sum())),
+                    ("Grand Total", fmt_n(clean_num(filtered.get("grand_total", pd.Series([0]))).sum())),
+                ])
+                disp = style_shaded_totals_df(filtered, ["subtotal", "discount_total", "vat_amount", "grand_total"], "receipt_id", ["subtotal", "discount_total", "vat_amount", "grand_total"])
             elif table_choice == "Line_Items":
-                disp = append_totals_row(filtered, ["quantity", "unit_price", "discount", "total_price"], "receipt_id", ["unit_price", "discount", "total_price"])
+                render_pinned_totals([
+                    ("Quantity", f"{clean_num(filtered.get('quantity', pd.Series([0]))).sum():,.2f}"),
+                    ("Total", fmt_n(clean_num(filtered.get("total_price", pd.Series([0]))).sum())),
+                ])
+                disp = style_shaded_totals_df(filtered, ["quantity", "unit_price", "discount", "total_price"], "receipt_id", ["unit_price", "discount", "total_price"])
             elif table_choice == "Budget_Feed":
-                disp = append_totals_row(filtered, ["amount"], "date", ["amount"])
+                render_pinned_totals([("Budget Feed Total", fmt_n(clean_num(filtered.get("amount", pd.Series([0]))).sum()))])
+                disp = style_shaded_totals_df(filtered, ["amount"], "date", ["amount"])
             elif table_choice == "Budgets":
-                disp = append_totals_row(filtered, ["monthly_limit"], "category", ["monthly_limit"])
+                render_pinned_totals([("Monthly Targets", fmt_n(clean_num(filtered.get("monthly_limit", pd.Series([0]))).sum()))])
+                disp = style_shaded_totals_df(filtered, ["monthly_limit"], "category", ["monthly_limit"])
             elif table_choice == "Lists":
-                disp = append_totals_row(filtered, ["target_budget"], "list_name", ["target_budget"])
+                render_pinned_totals([("List Targets", fmt_n(clean_num(filtered.get("target_budget", pd.Series([0]))).sum()))])
+                disp = style_shaded_totals_df(filtered, ["target_budget"], "list_name", ["target_budget"])
             else:
                 disp = filtered
             st.dataframe(disp, use_container_width=True, hide_index=True)
 
             if table_choice == "Receipts":
                 st.divider()
-                st.markdown("### Duplicate Detector & Cross-Tab Delete")
                 dups = find_duplicate_receipts(raw_df)
                 if not dups.empty:
-                    st.warning(f"Found {len(dups)} potential duplicate receipt rows:")
-                    st.dataframe(dups[["receipt_id", "date", "time", "store", "subtotal", "grand_total"]], use_container_width=True, hide_index=True)
+                    st.warning(f"Found {len(dups)} potential duplicate receipt rows.")
                 del_labels = [
                     f"{r.get('receipt_id', '')} | {r.get('date', '')} | {r.get('store', '')} | {fmt_n(clean_num(pd.Series([r.get('grand_total', 0)])).iloc[0])}"
                     for _, r in raw_df.iterrows()
@@ -630,7 +786,7 @@ with tab_db:
 
 # ---------------- TAB 8: SMART SHOPPING LIST ----------------
 with tab_shopping:
-    st.subheader("Smart Shopping List — Auto-Cheapest Shop & Variants")
+    st.subheader("🛒 Smart Shopping List — Auto-Cheapest Shop & Variants")
     try:
         items_df = cached_load("Line_Items")
         if items_df.empty:
@@ -641,7 +797,6 @@ with tab_shopping:
             df["name"] = df.get("standard_name", df.get("raw_item_name", "")).astype(str).str.strip()
             df = df[df["unit_num"] > 0].copy()
 
-            # Build best price per item + count of shops compared
             shop_counts = df.groupby("name")["store"].nunique().to_dict()
             best = (
                 df.sort_values("unit_num")
@@ -650,7 +805,7 @@ with tab_shopping:
             )
             best["shops_compared"] = best["name"].map(shop_counts)
 
-            search_kw = st.text_input("Search database item (e.g. bread, milk, eggs)", placeholder="Type to see variants and shops...")
+            search_kw = st.text_input("Search database item (e.g. bread, milk, eggs)", placeholder="Type to filter variants and shops...")
             matching_opts = df.copy()
             if search_kw.strip():
                 q = search_kw.strip().lower()
@@ -671,25 +826,21 @@ with tab_shopping:
                 plan = st.session_state["auto_shop_df"].copy()
                 plan["qty"] = 1.0
                 plan["est_total"] = plan["unit_num"] * plan["qty"]
-                plan["unit_price"] = plan["unit_num"].map(fmt_n)
-                plan["total"] = plan["est_total"].map(fmt_n)
+                plan["Unit Price"] = plan["unit_num"].map(fmt_n)
+                plan["Total"] = plan["est_total"].map(fmt_n)
 
                 def _style_cheapest(row):
                     if int(row["shops_compared"]) > 1:
-                        return ["color: #16a34a; font-weight: 600;"] * len(row)
-                    return ["color: inherit;"] * len(row)
+                        return ["color: #16a34a; font-weight: 700;"] * len(row)
+                    return ["color: #0f172a;"] * len(row)
 
-                styled = (
-                    plan[["name", "store", "pack_size", "shops_compared", "qty", "unit_price", "total"]]
-                    .sort_values("name")
-                    .style.apply(_style_cheapest, axis=1)
-                )
-                st.caption("Green = cheapest match across multiple shops. Standard text = single-shop item (no comparison yet).")
-                st.dataframe(styled, use_container_width=True, hide_index=True)
-                st.metric("Estimated Cheapest Total", fmt_n(plan["est_total"].sum()))
+                view_plan = plan[["name", "store", "pack_size", "shops_compared", "qty", "Unit Price", "Total"]].sort_values("name")
+                render_pinned_totals([("Estimated Cheapest Total", fmt_n(plan["est_total"].sum()))])
+                st.caption("Green = cheapest across multiple shops. Dark text = single-shop item (no comparison yet).")
+                st.dataframe(view_plan.style.apply(_style_cheapest, axis=1), use_container_width=True, hide_index=True)
 
             if chosen_variants:
-                st.markdown("**Your Selected Variants**")
+                st.markdown("**Selected Variants**")
                 for cv in chosen_variants:
                     st.write(f"- {cv}")
     except Exception as exc:
@@ -697,12 +848,12 @@ with tab_shopping:
 
 # ---------------- TAB 9: BUDGETS ----------------
 with tab_budget:
-    st.subheader("Budgets vs Actual (Weekly / Monthly / Yearly)")
+    st.subheader("🎯 Budgets vs Actual (Green = Within, Red = Overspent)")
     try:
         bf_df = cached_load("Budget_Feed")
         b_df = cached_load("Budgets")
 
-        with st.expander("Set / Update a Budget Target"):
+        with st.expander("✏️ Enter or Update Monthly Budget Targets"):
             with st.form("upsert_budget_form", clear_on_submit=True):
                 bc1, bc2, bc3 = st.columns(3)
                 b_cat = bc1.text_input("Category Name", placeholder="e.g. Groceries")
@@ -725,22 +876,25 @@ with tab_budget:
 
             window = st.selectbox("View period", ["Month", "Week", "Year"])
             if window == "Month":
-                sel_val = st.selectbox("Select Month", sorted(bf["month"].dropna().unique().tolist(), reverse=True))
+                opts = sorted(bf["month"].dropna().unique().tolist(), reverse=True)
+                sel_val = st.selectbox("Select Month", opts)
                 w_df = bf[bf["month"] == sel_val]
                 factor = 1.0
             elif window == "Week":
-                sel_val = st.selectbox("Select Week", sorted(bf["week"].dropna().unique().tolist(), reverse=True))
+                opts = sorted(bf["week"].dropna().unique().tolist(), reverse=True)
+                sel_val = st.selectbox("Select Week", opts)
                 w_df = bf[bf["week"] == sel_val]
                 factor = 1.0 / 4.33
             else:
-                sel_val = st.selectbox("Select Year", sorted(bf["year"].dropna().unique().tolist(), reverse=True))
+                opts = sorted(bf["year"].dropna().unique().tolist(), reverse=True)
+                sel_val = st.selectbox("Select Year", opts)
                 w_df = bf[bf["year"] == sel_val]
                 factor = 12.0
 
             spent_map = w_df.groupby("category")["amt_num"].sum().to_dict()
             all_cats = sorted(set(budget_cats) | set(spent_map.keys()))
-            rows_out = []
             tot_tgt, tot_act = 0.0, 0.0
+
             for cat in all_cats:
                 m_lim = 0.0
                 if not b_df.empty and "category" in b_df.columns:
@@ -752,20 +906,19 @@ with tab_budget:
                 var = tgt - act
                 tot_tgt += tgt
                 tot_act += act
-                rows_out.append(
-                    {
-                        "category": cat,
-                        "target": fmt_n(tgt),
-                        "actual": fmt_n(act),
-                        "variance": fmt_n(var),
-                        "status": "Overspent" if (tgt > 0 and act > tgt) else "Under / On Target",
-                    }
-                )
-            b1, b2, b3 = st.columns(3)
-            b1.metric(f"{window} Target Total", fmt_n(tot_tgt))
-            b2.metric(f"{window} Actual Total", fmt_n(tot_act))
-            b3.metric("Remaining / Variance", fmt_n(tot_tgt - tot_act))
-            st.dataframe(pd.DataFrame(rows_out), use_container_width=True, hide_index=True)
+
+                over = tgt > 0 and act > tgt
+                fill_cls = "budget-fill-over" if over else "budget-fill-ok"
+                pct = min((act / tgt) * 100.0, 100.0) if tgt > 0 else (100.0 if act > 0 else 0.0)
+                badge = "🔴 Overspent" if over else "🟢 Within Budget"
+                st.markdown(f"**{cat}** — {badge} | Actual: **{fmt_n(act)}** / Target: **{fmt_n(tgt)}** (Variance: {fmt_n(var)})")
+                st.markdown(f'<div class="budget-track"><div class="{fill_cls}" style="width:{pct:.1f}%"></div></div>', unsafe_allow_html=True)
+
+            render_pinned_totals([
+                (f"{window} Target", fmt_n(tot_tgt)),
+                (f"{window} Actual", fmt_n(tot_act)),
+                ("Variance", fmt_n(tot_tgt - tot_act)),
+            ])
 
             st.divider()
             bf_labels = [
