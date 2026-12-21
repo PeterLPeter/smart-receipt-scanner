@@ -3,20 +3,7 @@ import re
 import pandas as pd
 import streamlit as st
 from gemini_parser import PurposeTag, ReceiptCategory, parse_receipt_image
-from sheets_db import (
-    create_custom_list,
-    delete_receipt_everywhere,
-    find_duplicate_receipts,
-    is_duplicate_receipt,
-    load_worksheet_df,
-    reassign_budget_feed_category,
-    save_receipt_bundle,
-    save_single_item,
-    update_line_item_field,
-    update_line_item_list,
-    update_receipt_metadata,
-    upsert_budget_limit,
-)
+import sheets_db as db
 
 st.set_page_config(page_title="Smart Receipt Scanner", page_icon="🧾", layout="wide")
 
@@ -27,7 +14,6 @@ st.markdown(
         overflow-x: hidden;
         max-width: 100vw;
     }
-    /* ~5 cm desktop side margins while keeping mobile full-width */
     @media (min-width: 900px) {
         .block-container {
             padding-left: 4.5rem !important;
@@ -237,11 +223,18 @@ PURPOSES: list[PurposeTag] = ["Personal", "Shared/Household", "Reimbursable/Work
 
 @st.cache_data(ttl=60, show_spinner=False)
 def cached_load(tab_name: str) -> pd.DataFrame:
-    return load_worksheet_df(SHEET_ID, tab_name, GCP_SERVICE_ACCOUNT)
+    return db.load_worksheet_df(SHEET_ID, tab_name, GCP_SERVICE_ACCOUNT)
 
 
 def clear_all_caches() -> None:
     st.cache_data.clear()
+
+
+def move_item_to_list(row_num: int, new_list: str) -> None:
+    if hasattr(db, "update_line_item_list"):
+        db.update_line_item_list(SHEET_ID, GCP_SERVICE_ACCOUNT, row_num, new_list)
+    elif hasattr(db, "update_line_item_field"):
+        db.update_line_item_field(SHEET_ID, GCP_SERVICE_ACCOUNT, row_num, "list_name", new_list)
 
 
 def get_list_options() -> list[str]:
@@ -340,7 +333,6 @@ if not GEMINI_API_KEY or not SHEET_ID or not GCP_SERVICE_ACCOUNT:
 if "active_tab" not in st.session_state:
     st.session_state["active_tab"] = "scan"
 
-# Fly-in sidebar menu + compact wrapping top chips
 with st.sidebar:
     st.markdown("### 🧭 Menu")
     for key, label in NAV_ITEMS:
@@ -352,7 +344,6 @@ with st.sidebar:
         clear_all_caches()
         st.rerun()
 
-# Compact wrapping chips (no single-row horizontal scroll)
 chip_cols = st.columns(6)
 for i, (key, label) in enumerate(NAV_ITEMS[:6]):
     with chip_cols[i]:
@@ -451,7 +442,7 @@ if active_tab == "scan":
             st.warning(f"Duplicate detected: {h['store']} on {h['date']} for {fmt_n(h['grand_total'])}.")
             dc1, dc2 = st.columns(2)
             if dc1.button("Accept & Save Anyway", type="primary"):
-                rid = save_receipt_bundle(SHEET_ID, GCP_SERVICE_ACCOUNT, h, edited_items)
+                rid = db.save_receipt_bundle(SHEET_ID, GCP_SERVICE_ACCOUNT, h, edited_items)
                 clear_all_caches()
                 for k in ["parsed_header", "parsed_items", "pending_dup_confirm"]:
                     st.session_state.pop(k, None)
@@ -464,11 +455,11 @@ if active_tab == "scan":
         else:
             if st.button("Save Receipt to Google Sheets", type="primary"):
                 existing = cached_load("Receipts")
-                if is_duplicate_receipt(existing, h["date"], h["time"], h["store"], h["grand_total"]):
+                if db.is_duplicate_receipt(existing, h["date"], h["time"], h["store"], h["grand_total"]):
                     st.session_state["pending_dup_confirm"] = True
                     st.rerun()
                 else:
-                    rid = save_receipt_bundle(SHEET_ID, GCP_SERVICE_ACCOUNT, h, edited_items)
+                    rid = db.save_receipt_bundle(SHEET_ID, GCP_SERVICE_ACCOUNT, h, edited_items)
                     clear_all_caches()
                     st.session_state.pop("parsed_header", None)
                     st.session_state.pop("parsed_items", None)
@@ -503,7 +494,7 @@ elif active_tab == "add":
         m_sync = c14.checkbox("Sync to Budget Feed", value=True)
 
         if st.form_submit_button("Save Item", type="primary") and m_store.strip() and m_item.strip():
-            rid = save_single_item(
+            rid = db.save_single_item(
                 SHEET_ID,
                 GCP_SERVICE_ACCOUNT,
                 {
@@ -643,7 +634,11 @@ elif active_tab == "years":
         bf["amt_num"] = clean_num(bf["amount"])
         bf["yr"] = pd.to_datetime(bf["date"], errors="coerce").dt.year.fillna(date.today().year).astype(int)
         yr_totals = bf.groupby("yr", as_index=False)["amt_num"].sum().sort_values("yr")
-        total_yearly_budget = float(clean_num(b_df["yearly_limit"]).sum()) if (not b_df.empty and "yearly_limit" in b_df.columns) else float(clean_num(b_df.get("monthly_limit", pd.Series([0]))).sum() * 12)
+        total_yearly_budget = (
+            float(clean_num(b_df["yearly_limit"]).sum())
+            if (not b_df.empty and "yearly_limit" in b_df.columns)
+            else float(clean_num(b_df.get("monthly_limit", pd.Series([0]))).sum() * 12)
+        )
 
         render_pinned_totals([("All Years Spend", fmt_n(yr_totals["amt_num"].sum())), ("Annual Budget Cap", fmt_n(total_yearly_budget))])
         render_chart(yr_totals, "yr", "amt_num", "multi_yr_chart", "Vertical Bars")
@@ -721,7 +716,7 @@ elif active_tab == "items":
         row_num = int(df.iloc[labels.index(sel_lbl)]["sheet_row"])
         note_txt = st.text_input("Note", value=str(df.iloc[labels.index(sel_lbl)]["notes_clean"]))
         if st.button("Save Item Note"):
-            update_line_item_field(SHEET_ID, GCP_SERVICE_ACCOUNT, row_num, "notes", note_txt)
+            db.update_line_item_field(SHEET_ID, GCP_SERVICE_ACCOUNT, row_num, "notes", note_txt)
             clear_all_caches()
             st.success("Note saved.")
             st.rerun()
@@ -755,7 +750,7 @@ elif active_tab == "lists":
         sel = st.selectbox("Move item", labels)
         new_l = st.selectbox("Target list", list_options)
         if st.button("Move Item"):
-            update_line_item_list(SHEET_ID, GCP_SERVICE_ACCOUNT, int(df.iloc[labels.index(sel)]["sheet_row"]), new_l)
+            move_item_to_list(int(df.iloc[labels.index(sel)]["sheet_row"]), new_l)
             clear_all_caches()
             st.rerun()
 
@@ -792,15 +787,15 @@ elif active_tab == "db":
             new_country = dropdown_with_other("Country", str(rec.get("country", "Namibia")), COUNTRY_OPTIONS, "db_c")
             new_notes = st.text_input("Notes", value=str(rec.get("notes", "")))
             if st.button("Save Receipt Fix"):
-                update_receipt_metadata(SHEET_ID, GCP_SERVICE_ACCOUNT, str(rec.get("receipt_id", "")), {"country": new_country, "notes": new_notes})
+                db.update_receipt_metadata(SHEET_ID, GCP_SERVICE_ACCOUNT, str(rec.get("receipt_id", "")), {"country": new_country, "notes": new_notes})
                 clear_all_caches()
                 st.rerun()
 
-            dups = find_duplicate_receipts(raw)
+            dups = db.find_duplicate_receipts(raw)
             if not dups.empty:
                 st.warning(f"{len(dups)} duplicate rows found.")
             if st.button("Delete Selected Receipt Everywhere"):
-                delete_receipt_everywhere(
+                db.delete_receipt_everywhere(
                     SHEET_ID,
                     GCP_SERVICE_ACCOUNT,
                     str(rec.get("receipt_id", "")),
@@ -847,7 +842,7 @@ elif active_tab == "budget":
         y_lim = c3.number_input("Yearly (N$)", min_value=0.0, step=500.0)
         note = c4.text_input("Notes")
         if st.form_submit_button("Save Budget") and cat.strip():
-            upsert_budget_limit(SHEET_ID, GCP_SERVICE_ACCOUNT, cat.strip(), m_lim, "NAD", note, y_lim or m_lim * 12)
+            db.upsert_budget_limit(SHEET_ID, GCP_SERVICE_ACCOUNT, cat.strip(), m_lim, "NAD", note, y_lim or m_lim * 12)
             clear_all_caches()
             st.rerun()
 
