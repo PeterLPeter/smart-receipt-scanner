@@ -11,6 +11,10 @@ SCOPES = [
 ]
 
 
+def now_stamp() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
 def get_client(service_account_info: dict[str, Any]) -> gspread.Client:
     creds_info = dict(service_account_info)
     private_key = creds_info.get("private_key")
@@ -146,7 +150,7 @@ def _log_price_change_if_needed(
                     diff,
                     round(pct, 4),
                     date_changed or date.today().isoformat(),
-                    datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    now_stamp(),
                     receipt_id,
                 ],
                 value_input_option="USER_ENTERED",
@@ -166,7 +170,7 @@ def ensure_budget_category(
     existing = [str(x).strip().lower() for x in ws.col_values(1)[1:]]
     if cat.lower() not in existing:
         ws.append_row(
-            [cat, round(float(default_limit), 2), currency, "Auto-created from transaction"],
+            [cat, round(float(default_limit), 2), currency, "Auto-created from transaction", round(float(default_limit) * 12, 2)],
             value_input_option="USER_ENTERED",
         )
     _update_budgets_total_row(ws)
@@ -179,10 +183,13 @@ def upsert_budget_limit(
     monthly_limit: float,
     currency: str = "NAD",
     notes: str = "",
+    yearly_limit: float | None = None,
 ) -> None:
     client = get_client(service_account_info)
     ws = client.open_by_key(sheet_id).worksheet("Budgets")
     _remove_total_row(ws)
+    headers = ws.row_values(1)
+    y_val = round(float(yearly_limit if yearly_limit is not None else monthly_limit * 12), 2)
     rows = ws.col_values(1)
     target = category.strip().lower()
     updated = False
@@ -193,11 +200,13 @@ def upsert_budget_limit(
                 values=[[round(float(monthly_limit), 2), currency, notes]],
                 value_input_option="USER_ENTERED",
             )
+            if "yearly_limit" in headers:
+                ws.update_cell(idx, headers.index("yearly_limit") + 1, y_val)
             updated = True
             break
     if not updated:
         ws.append_row(
-            [category.strip(), round(float(monthly_limit), 2), currency, notes],
+            [category.strip(), round(float(monthly_limit), 2), currency, notes, y_val],
             value_input_option="USER_ENTERED",
         )
     _update_budgets_total_row(ws)
@@ -210,6 +219,7 @@ def create_custom_list(
     description: str = "",
     target_budget: float = 0.0,
     currency: str = "NAD",
+    notes: str = "",
 ) -> None:
     client = get_client(service_account_info)
     ws = client.open_by_key(sheet_id).worksheet("Lists")
@@ -221,27 +231,47 @@ def create_custom_list(
             round(float(target_budget), 2),
             currency.strip() or "NAD",
             date.today().isoformat(),
+            notes.strip(),
         ],
         value_input_option="USER_ENTERED",
     )
     _update_lists_total_row(ws)
 
 
-def update_line_item_list(
+def update_line_item_field(
     sheet_id: str,
     service_account_info: dict[str, Any],
     row_index_1_based: int,
-    list_name: str,
+    field_name: str,
+    value: str,
 ) -> None:
     client = get_client(service_account_info)
     ws = client.open_by_key(sheet_id).worksheet("Line_Items")
     headers = ws.row_values(1)
-    if "list_name" not in headers:
+    if field_name not in headers:
         col_idx = len(headers) + 1
-        ws.update_cell(1, col_idx, "list_name")
+        ws.update_cell(1, col_idx, field_name)
     else:
-        col_idx = headers.index("list_name") + 1
-    ws.update_cell(row_index_1_based, col_idx, list_name.strip())
+        col_idx = headers.index(field_name) + 1
+    ws.update_cell(row_index_1_based, col_idx, value.strip())
+
+
+def update_receipt_metadata(
+    sheet_id: str,
+    service_account_info: dict[str, Any],
+    receipt_id: str,
+    updates: dict[str, str],
+) -> None:
+    client = get_client(service_account_info)
+    ws = client.open_by_key(sheet_id).worksheet("Receipts")
+    headers = ws.row_values(1)
+    vals = ws.get_all_values()
+    for row_idx in range(2, len(vals) + 1):
+        if str(vals[row_idx - 1][0]).strip() == receipt_id.strip():
+            for col_name, new_val in updates.items():
+                if col_name in headers:
+                    ws.update_cell(row_idx, headers.index(col_name) + 1, new_val)
+            break
 
 
 def reassign_budget_feed_category(
@@ -262,15 +292,18 @@ def reassign_budget_feed_category(
 def is_duplicate_receipt(
     df_receipts: pd.DataFrame, date_str: str, time_str: str, store: str, grand_total: float
 ) -> bool:
-    if df_receipts.empty:
-        return False
-    required = {"date", "store", "grand_total"}
-    if not required.issubset(df_receipts.columns):
+    if df_receipts.empty or not {"date", "store", "grand_total"}.issubset(df_receipts.columns):
         return False
     matches = df_receipts[
         (df_receipts["date"].astype(str).str.strip() == str(date_str).strip())
         & (df_receipts["store"].astype(str).str.lower().str.strip() == str(store).lower().strip())
-        & (pd.to_numeric(df_receipts["grand_total"].astype(str).str.replace("N$", "", regex=False).str.replace(",", "", regex=False), errors="coerce").round(2) == round(float(grand_total), 2))
+        & (
+            pd.to_numeric(
+                df_receipts["grand_total"].astype(str).str.replace("N$", "", regex=False).str.replace(",", "", regex=False),
+                errors="coerce",
+            ).round(2)
+            == round(float(grand_total), 2)
+        )
     ]
     if time_str and "time" in df_receipts.columns:
         time_matches = matches[matches["time"].astype(str).str.strip() == str(time_str).strip()]
@@ -285,7 +318,10 @@ def find_duplicate_receipts(df_receipts: pd.DataFrame) -> pd.DataFrame:
     tmp = df_receipts.copy()
     tmp["_d"] = tmp["date"].astype(str).str.strip()
     tmp["_s"] = tmp["store"].astype(str).str.lower().str.strip()
-    tmp["_g"] = pd.to_numeric(tmp["grand_total"].astype(str).str.replace("N$", "", regex=False).str.replace(",", "", regex=False), errors="coerce").round(2)
+    tmp["_g"] = pd.to_numeric(
+        tmp["grand_total"].astype(str).str.replace("N$", "", regex=False).str.replace(",", "", regex=False),
+        errors="coerce",
+    ).round(2)
     dups = tmp[tmp.duplicated(subset=["_d", "_s", "_g"], keep=False)]
     return dups.drop(columns=["_d", "_s", "_g"]).sort_values(["date", "store"])
 
@@ -357,6 +393,8 @@ def save_receipt_bundle(
     cat = str(header.get("receipt_category", "Other"))
     date_str = str(header.get("date", ""))
     store_str = str(header.get("store", ""))
+    created_stamp = now_stamp()
+    receipt_notes = str(header.get("notes", ""))
 
     ensure_budget_category(sh, cat, default_limit=0.0, currency=str(header.get("currency", "NAD")))
 
@@ -399,6 +437,8 @@ def save_receipt_bundle(
             str(header.get("currency", "NAD")),
             str(header.get("image_ref", "")),
             "Yes" if sync_to_budget else "No",
+            receipt_notes,
+            created_stamp,
         ],
         value_input_option="USER_ENTERED",
     )
@@ -433,6 +473,7 @@ def save_receipt_bundle(
                 str(row.get("purpose", purpose) or purpose),
                 str(row.get("notes", "")),
                 str(row.get("list_name", default_list) or default_list),
+                created_stamp,
             ]
         )
     if item_rows:
@@ -468,6 +509,7 @@ def save_single_item(
     store_str = str(item_data.get("store", ""))
     date_str = str(item_data.get("date", ""))
     pack = str(item_data.get("pack_size", ""))
+    created_stamp = now_stamp()
 
     ensure_budget_category(sh, cat, default_limit=0.0)
     _log_price_change_if_needed(sh, std_name, store_str, pack, unit_price, date_str, receipt_id)
@@ -491,6 +533,7 @@ def save_single_item(
             str(item_data.get("purpose", "Personal")),
             str(item_data.get("notes", "")),
             str(item_data.get("list_name", "Unassigned")),
+            created_stamp,
         ],
         value_input_option="USER_ENTERED",
     )
