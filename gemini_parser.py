@@ -26,6 +26,7 @@ PurposeTag = Literal[
     "Reimbursable/Work",
 ]
 
+
 class ReceiptLineItem(BaseModel):
     raw_item_name: str = Field(description="Exact item text printed on the receipt")
     standard_name: str = Field(description="Clean normalised product name with size/unit, e.g. Full Cream Milk 2L")
@@ -38,18 +39,19 @@ class ReceiptLineItem(BaseModel):
     total_price: float = Field(default=0.0)
     notes: str = Field(default="", description="Any extra item note or promotion detail")
 
+
 class ParsedReceipt(BaseModel):
     date: str = Field(default="", description="YYYY-MM-DD if visible, else empty string")
     time: str = Field(default="", description="HH:MM if visible, else empty string")
     store: str = Field(default="", description="Merchant or shop name")
     branch_address: str = Field(default="", description="Branch name or street address")
     city_town: str = Field(default="", description="City or town")
-    country: str = Field(default="", description="Country")
-    phone: str = Field(default="", description="Contact telephone number(s)")
+    country: str = Field(default="Namibia", description="Country where the purchase occurred")
+    phone: str = Field(default="", description="Contact telephone number if printed; return empty string if absent or unreadable, never 'Error'")
     vat_number: str = Field(default="", description="VAT or tax registration number")
     invoice_number: str = Field(default="", description="Tax invoice, receipt or transaction number")
     cashier: str = Field(default="", description="Cashier or server name")
-    payment_method: str = Field(default="Unknown", description="Card, Cash, EFT, Electronic Payment, etc.")
+    payment_method: str = Field(default="Card", description="Card, Visa Card, Credit Card, Cash, EFT, Electronic Payment, etc.")
     receipt_category: ReceiptCategory = Field(default="Other")
     purpose: PurposeTag = Field(default="Personal")
     subtotal: float = Field(default=0.0)
@@ -58,6 +60,16 @@ class ParsedReceipt(BaseModel):
     grand_total: float = Field(default=0.0)
     currency: str = Field(default="NAD")
     items: list[ReceiptLineItem] = Field(default_factory=list)
+
+
+def _sanitise_parsed_receipt(parsed: ParsedReceipt) -> ParsedReceipt:
+    phone_val = (parsed.phone or "").strip()
+    if phone_val.lower() in {"error", "err", "n/a", "na", "none", "null", "unknown"}:
+        parsed.phone = ""
+    if not (parsed.country or "").strip():
+        parsed.country = "Namibia"
+    return parsed
+
 
 def parse_receipt_image(image_bytes: bytes, api_key: str) -> ParsedReceipt:
     client = genai.Client(api_key=api_key)
@@ -72,9 +84,11 @@ def parse_receipt_image(image_bytes: bytes, api_key: str) -> ParsedReceipt:
         "store name, branch/street address, city/town, country, contact phone numbers, VAT/tax "
         "number, invoice/transaction number, cashier/server name, date, time, payment method, "
         "currency, subtotal, discount total, VAT amount, grand total, and all line items. "
+        "If a phone number is missing or unreadable, return an empty string ('')—NEVER return 'Error'. "
+        "Do not guess country from online brand headquarters if the receipt is local; default to Namibia when unclear. "
         "Normalise product names into standard_name so identical products from different shops "
         "match over time, and extract pack_size (e.g. 500ml, 2L, 1kg) when visible. "
-        "Include line-item discounts if shown. Use British/Cambridge spelling in text descriptions. "
+        "Include line-item discounts if shown. Use Cambridge English spelling in text descriptions. "
         f"Return ONLY valid JSON matching this schema: {schema_json}"
     )
 
@@ -91,7 +105,7 @@ def parse_receipt_image(image_bytes: bytes, api_key: str) -> ParsedReceipt:
         if not raw_text and getattr(interaction, "outputs", None):
             raw_text = "".join(getattr(o, "text", "") for o in interaction.outputs)
         data = json.loads(raw_text)
-        return ParsedReceipt.model_validate(data)
+        return _sanitise_parsed_receipt(ParsedReceipt.model_validate(data))
     except Exception:
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
@@ -103,4 +117,4 @@ def parse_receipt_image(image_bytes: bytes, api_key: str) -> ParsedReceipt:
         )
         if response.parsed is None:
             raise ValueError("Gemini could not parse the receipt into structured JSON.")
-        return response.parsed
+        return _sanitise_parsed_receipt(response.parsed)
